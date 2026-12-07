@@ -40,7 +40,7 @@ env:
   AWS_REGION: us-east-1
   PYTHON_VERSION: '3.11'
   POETRY_VERSION: '1.7.1'
-  CACHE_VERSION: 'v2'
+  CACHE_VERSION: 'v3'
   DOCKER_BUILDKIT: 1
   ECR_REPOSITORY: bleujs
   COVERAGE_THRESHOLD: 30
@@ -70,23 +70,12 @@ jobs:
   security-scan:
     name: 🔒 Security & Compliance Scan
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     outputs:
       security-status: ${{ steps.security-check.outputs.status }}
       vulnerabilities: ${{ steps.security-check.outputs.vulnerabilities }}
 
     steps:
-      - name: Free Disk Space
-        run: |
-          echo "🔧 Freeing up disk space..."
-          sudo rm -rf /usr/share/dotnet
-          sudo rm -rf /usr/local/lib/android
-          sudo rm -rf /opt/ghc
-          sudo rm -rf /opt/hostedtoolcache/CodeQL
-          sudo rm -rf "$AGENT_TOOLSDIRECTORY"
-          docker system prune -af --volumes || true
-          df -h
-
       - name: Checkout Repository
         uses: actions/checkout@v7
         with:
@@ -96,86 +85,162 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
 
-      - name: Cache Poetry virtualenv
-        uses: actions/cache@v6
-        with:
-          path: .venv
-          key: venv-security-${{ env.CACHE_VERSION }}-${{ hashFiles('pyproject.toml') }}
-
-      - name: Install Poetry
+      - name: Install security tooling
+        # Bandit/Safety/pip-audit do not need the full [ci] install (torch, TF, qiskit, ...).
+        # Export locked requirements from pyproject.toml and audit that set instead.
         run: |
           python -m pip install --upgrade pip
-          pip install poetry==${{ env.POETRY_VERSION }}
+          python -m pip install \
+            "poetry==${{ env.POETRY_VERSION }}" \
+            poetry-plugin-export \
+            'bandit>=1.7,<2' \
+            'safety>=3.8,<4'
+          # Installed separately: pip-audit pins conflict with poetry 1.7.1 in one resolver pass.
+          python -m pip install 'pip-audit>=2.10,<3'
 
-      - name: Configure Poetry
-        run: |
-          poetry config virtualenvs.create true
-          poetry config virtualenvs.in-project true
+      # poetry.lock is gitignored; export resolves from pyproject.toml each cache miss (~7+ min).
+      # Caching the exported requirements file avoids repeat resolves until pyproject.toml changes.
+      - name: Cache Poetry resolution metadata
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/pypoetry
+          key: poetry-metadata-${{ env.CACHE_VERSION }}-${{ hashFiles('pyproject.toml') }}
+          restore-keys: |
+            poetry-metadata-${{ env.CACHE_VERSION }}-
 
-      - name: Install dependencies
+      - name: Cache exported CI requirements
+        id: ci-reqs-cache
+        uses: actions/cache@v6
+        with:
+          path: ci-requirements.txt
+          key: ci-export-reqs-${{ env.CACHE_VERSION }}-${{ hashFiles('pyproject.toml') }}
+
+      - name: Export CI dependency requirements
+        if: steps.ci-reqs-cache.outputs.cache-hit != 'true'
+        id: export-reqs
         run: |
+          poetry config warnings.export false
           set -e
-          # Use --extras ci (all minus gputil) to avoid gputil install querying repo "python/" dir → permission denied
           for i in 1 2 3; do
-            echo "Attempt $i: poetry install --no-interaction --no-root --extras ci --with dev"
-            if poetry install --no-interaction --no-root --extras ci --with dev; then
-              echo "✅ Poetry install succeeded on attempt $i"
+            echo "Attempt $i: poetry export"
+            if poetry export \
+              --extras ci \
+              --with dev \
+              --without-hashes \
+              --format requirements.txt \
+              -o ci-requirements.txt; then
+              echo "Poetry export succeeded on attempt $i"
               break
             fi
             if [ "$i" -eq 3 ]; then
-              echo "❌ Poetry install failed after $i attempts"
+              echo "::error::poetry export failed after 3 attempts"
               exit 1
             fi
-            echo "⚠️ Poetry install failed (likely network issue), retrying in 30s..."
+            echo "Poetry export failed (likely transient); retrying in 30s..."
             sleep 30
           done
+          echo "line_count=$(wc -l < ci-requirements.txt)" >> "$GITHUB_OUTPUT"
+
+      - name: Verify CI requirements export
+        run: |
+          if [ ! -s ci-requirements.txt ]; then
+            echo "::error::ci-requirements.txt is missing or empty"
+            exit 1
+          fi
+          echo "ci-requirements.txt: $(wc -l < ci-requirements.txt) lines (cache hit: ${{ steps.ci-reqs-cache.outputs.cache-hit }})"
 
       - name: Run Safety Scan
         id: vuln-check
         run: |
-          poetry run pip install safety
-          poetry run safety scan --output json > safety-report.json 2>/dev/null || echo '{"vulnerabilities":[]}' > safety-report.json
+          set +e
+          safety check -r ci-requirements.txt --save-json safety-report.json
+          SAFETY_EXIT=$?
+          set -e
 
-          if [ -f safety-report.json ]; then
-            TOTAL=$(jq '.vulnerabilities | length' safety-report.json)
-            CRITICAL=$(jq '.vulnerabilities[]? | select(.severity == "CRITICAL") | .package' safety-report.json 2>/dev/null | wc -l)
-            echo "count=$TOTAL" >> $GITHUB_OUTPUT
-            echo "critical=$CRITICAL" >> $GITHUB_OUTPUT
-          else
-            echo "count=0" >> $GITHUB_OUTPUT
-            echo "critical=0" >> $GITHUB_OUTPUT
+          if [ ! -f safety-report.json ]; then
+            echo "::error::Safety did not produce safety-report.json (exit $SAFETY_EXIT). Refusing fallback scan that would hide project dependencies."
+            exit 1
           fi
+          if ! jq -e '(.vulnerabilities // []) | type == "array"' safety-report.json >/dev/null 2>&1; then
+            echo "::error::Safety report is invalid or missing a vulnerabilities array (exit $SAFETY_EXIT)"
+            exit 1
+          fi
+          # Non-zero exit with a valid report means vulnerabilities were found; keep counts for the gate.
+          if [ "$SAFETY_EXIT" -ne 0 ]; then
+            TOTAL=$(jq '(.vulnerabilities // []) | length' safety-report.json)
+            if [ "$TOTAL" -eq 0 ]; then
+              echo "::error::Safety exited $SAFETY_EXIT but reported zero vulnerabilities (tool error)"
+              exit 1
+            fi
+            echo "Safety reported $TOTAL vulnerability(ies) (exit $SAFETY_EXIT)"
+          fi
+
+          TOTAL=$(jq '(.vulnerabilities // []) | length' safety-report.json)
+          CRITICAL=$(jq '[.vulnerabilities[]? | select(.severity == "CRITICAL")] | length' safety-report.json 2>/dev/null || echo "0")
+          echo "count=$TOTAL" >> $GITHUB_OUTPUT
+          echo "critical=$CRITICAL" >> $GITHUB_OUTPUT
 
       - name: Run Bandit Security Scan
         id: bandit-scan
         run: |
-          poetry run bandit -r src/ -f json -o bandit-report.json --skip B101,B601 || echo '{"results": []}' > bandit-report.json
-          if [ -f bandit-report.json ]; then
-            VULNERABILITIES=$(jq '.results | length' bandit-report.json)
-            echo "vulnerabilities=$VULNERABILITIES" >> $GITHUB_OUTPUT
-            if [ "$VULNERABILITIES" -gt 10 ]; then
-              echo "status=failed" >> $GITHUB_OUTPUT
-            else
-              echo "status=passed" >> $GITHUB_OUTPUT
+          set +e
+          python -m bandit -r src/ -f json -o bandit-report.json --skip B101,B601
+          BANDIT_EXIT=$?
+          set -e
+
+          if [ ! -f bandit-report.json ]; then
+            echo "::error::Bandit did not produce bandit-report.json (exit $BANDIT_EXIT)"
+            exit 1
+          fi
+          if ! jq -e '.results | type == "array"' bandit-report.json >/dev/null 2>&1; then
+            echo "::error::Bandit report is invalid (exit $BANDIT_EXIT)"
+            exit 1
+          fi
+          # Exit 1 with findings is expected; only fail the step when the report is unusable.
+          if [ "$BANDIT_EXIT" -ne 0 ]; then
+            FINDINGS=$(jq '.results | length' bandit-report.json)
+            if [ "$FINDINGS" -eq 0 ]; then
+              echo "::error::Bandit exited $BANDIT_EXIT without parseable findings (tool error)"
+              exit 1
             fi
+            echo "Bandit reported $FINDINGS finding(s) (exit $BANDIT_EXIT)"
+          fi
+
+          VULNERABILITIES=$(jq '.results | length' bandit-report.json)
+          echo "vulnerabilities=$VULNERABILITIES" >> $GITHUB_OUTPUT
+          if [ "$VULNERABILITIES" -gt 10 ]; then
+            echo "status=failed" >> $GITHUB_OUTPUT
           else
-            echo "vulnerabilities=0" >> $GITHUB_OUTPUT
             echo "status=passed" >> $GITHUB_OUTPUT
           fi
 
       - name: Run pip-audit
         id: pip-audit
         run: |
-          poetry run pip install pip-audit
-          poetry run pip-audit --format json --output pip-audit-report.json || true
-          # Count vulns (pip-audit JSON may use .vulnerabilities or .result)
-          if [ -f pip-audit-report.json ]; then
-            COUNT=$(jq '[.vulnerabilities[]?] | length // ([.result[][]?] | length) // 0' pip-audit-report.json 2>/dev/null || echo "0")
-            echo "pip_audit_count=$COUNT" >> $GITHUB_OUTPUT
-          else
-            echo "pip_audit_count=0" >> $GITHUB_OUTPUT
+          set +e
+          pip-audit -r ci-requirements.txt --format json --output pip-audit-report.json
+          AUDIT_EXIT=$?
+          set -e
+
+          if [ ! -f pip-audit-report.json ]; then
+            echo "::error::pip-audit did not produce pip-audit-report.json (exit $AUDIT_EXIT)"
+            exit 1
           fi
+          COUNT=$(jq 'if (.vulnerabilities? | type) == "array" then (.vulnerabilities | length) elif (.dependencies? | type) == "array" then ([.dependencies[]?.vulns[]?] | length) else 0 end' pip-audit-report.json 2>/dev/null || echo "")
+          if [ -z "$COUNT" ] || ! echo "$COUNT" | grep -Eq '^[0-9]+$'; then
+            echo "::error::pip-audit report could not be parsed (exit $AUDIT_EXIT)"
+            exit 1
+          fi
+          if [ "$AUDIT_EXIT" -ne 0 ] && [ "$COUNT" -eq 0 ]; then
+            echo "::error::pip-audit exited $AUDIT_EXIT but reported zero vulnerabilities (tool error)"
+            exit 1
+          fi
+          if [ "$AUDIT_EXIT" -ne 0 ]; then
+            echo "pip-audit reported $COUNT vulnerability(ies) (exit $AUDIT_EXIT)"
+          fi
+          echo "pip_audit_count=$COUNT" >> $GITHUB_OUTPUT
 
       - name: Set security check output
         id: security-check
