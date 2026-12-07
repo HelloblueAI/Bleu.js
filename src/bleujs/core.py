@@ -105,13 +105,16 @@ class BleuJS:
             else:
                 enhanced_data = data
 
-            # Process data (quantum_enhanced only True when extractor actually ran)
+            used_quantum_stack = bool(
+                quantum_features
+                and self.quantum_mode
+                and self.quantum_extractor
+                and self.quantum_extractor.quantum_libraries_available
+            )
             results = {
                 "status": "success",
                 "processed_data": enhanced_data,
-                "quantum_enhanced": bool(
-                    quantum_features and self.quantum_mode and self.quantum_extractor
-                ),
+                "quantum_enhanced": used_quantum_stack,
                 "device": self.device,
                 "version": _VERSION,
             }

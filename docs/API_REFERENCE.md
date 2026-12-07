@@ -346,32 +346,37 @@ get_metrics() -> Dict[str, Any]
 
 ### `QuantumSecurityManager`
 
-Quantum-resistant security management.
+Fernet-based encryption and integrity helpers (requires `pip install cryptography`).
 
 #### Constructor
 
 ```python
 QuantumSecurityManager(
+    encryption_level: str = "standard",
+    quantum_resistant: bool = False,
     encryption_key: Optional[str] = None,
-    algorithm: str = "AES-256",
     **kwargs
 )
 ```
 
 **Parameters:**
 
-- `encryption_key` (str, optional): Encryption key (auto-generated if None)
-- `algorithm` (str): Encryption algorithm (default: "AES-256")
-- `**kwargs`: Additional security options
+- `encryption_level` (str): `'standard'` or `'military'` (both use Fernet when `cryptography` is installed)
+- `quantum_resistant` (bool): Enable optional multi-round SHA-512 hashes (hardening only)
+- `encryption_key` (str, optional): Valid Fernet key from `Fernet.generate_key().decode()` or `bleujs.security.generate_fernet_key()` (auto-generated per instance if omitted). Passphrases are rejected.
 
 **Example:**
 
 ```python
-from bleujs.security import QuantumSecurityManager
+import os
+from bleujs.security import QuantumSecurityManager, generate_fernet_key
+from cryptography.fernet import Fernet
 
-security = QuantumSecurityManager()
-encrypted = security.encrypt(data)
-decrypted = security.decrypt(encrypted)
+# Prefer a key from the environment (generate once, store as a secret):
+key = os.environ.get("BLEUJS_FERNET_KEY") or generate_fernet_key()
+security = QuantumSecurityManager(encryption_key=key)
+encrypted = await security.encrypt({"token": "value"})
+decrypted = await security.decrypt(encrypted)
 ```
 
 ---

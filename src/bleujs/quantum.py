@@ -42,6 +42,11 @@ class QuantumFeatureExtractor:
                 "Install with: pip install 'bleu-js[quantum]'"
             )
 
+    @property
+    def quantum_libraries_available(self) -> bool:
+        """True when Qiskit or PennyLane is installed (not classical fallback)."""
+        return self.qiskit_available or self.pennylane_available
+
     def _check_qiskit(self) -> bool:
         """Check if Qiskit is available."""
         try:
