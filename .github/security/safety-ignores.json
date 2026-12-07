@@ -4,7 +4,9 @@
       "vulnerability_id": "65189",
       "package": "ray",
       "cve": "CVE-2023-48022",
-      "reason": "Vendor-disputed Ray job-submission finding (ShadowRay). Ray documents use inside a strictly controlled network; pip-audit/OSV report no vulnerability for ray 2.61.0 in CI. No fixed Ray release beyond 2.61.0 as of 2026-12-07. Maintainer review required on this PR before merge."
+      "assessed": "2026-12-07 — Ray is an optional Poetry extra (`server`, `all`, `ci`); not in the default PyPI wheel (`bleujs` only) or production server requirements/Docker image. Product API (`src.main`) does not import Ray. ML research code calls `ray.init(ignore_reinit_error=True)` only (no `ray start`, Serve, or dashboard host overrides). Repo has no deploy config binding Ray ports 8265/6379/10001.",
+      "review_by": "2027-03-07",
+      "reason": "Vendor-disputed ShadowRay job-submission advisory (Safety 65189). Scoped to this CVE on package ray only. Re-verify exposure and Ray/PyPI fixes before review_by; gate fails after review_by if still present."
     }
   ]
 }

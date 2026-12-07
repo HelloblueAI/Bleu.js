@@ -186,9 +186,15 @@ jobs:
             echo '{"ignores":[]}' > /tmp/safety-ignores.json
             IGNORE_FILE=/tmp/safety-ignores.json
           fi
-          ACTIONABLE=$(jq -s '
+          TODAY=$(date -u +%Y-%m-%d)
+          ACTIONABLE=$(jq -s --arg today "$TODAY" '
             (.[0].vulnerabilities // []) as $vulns |
-            (.[1].ignores // [] | map(.vulnerability_id)) as $ignored |
+            (.[1].ignores // [])
+              | map(select(
+                  (.review_by // "9999-12-31") >= $today
+                  and (.vulnerability_id | type) == "string"
+                ))
+              | map(.vulnerability_id) as $ignored |
             [$vulns[] | select(.vulnerability_id as $id | ($ignored | index($id)) | not)] | length
           ' safety-report.json "$IGNORE_FILE")
           echo "count=$TOTAL" >> $GITHUB_OUTPUT
