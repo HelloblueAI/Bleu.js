@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Keep one requirement line per normalized package name (last wins)."""
+
 from __future__ import annotations
 
 import re
