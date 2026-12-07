@@ -1,5 +1,13 @@
 # Changelog
 
+## [v1.5.180] - 2026-12-07
+
+### Security
+- **`bleujs.security`:** Fernet-based encrypt/decrypt with a retained key; removed SHA-256-only “encryption”; `verify_integrity` checks hash and successful decrypt.
+- Canonical JSON for hashing and integrity; dict keys must be strings at all nesting levels; iterative validation with cycle detection and max depth (512).
+- Removed unused experimental `quantum_security.py` and `healthcare.py`; refreshed public security docs and examples; Poetry **`[ibm]`** extra aligned with IBM runtime docs.
+- **`BleuJS.process`:** `quantum_enhanced` is only true when Qiskit or PennyLane is available.
+
 ## [v1.5.179] - 2026-11-19
 ### Added
 - API client exceptions expose a first-class `request_id` (from `X-Request-Id` when present, otherwise the error/body payload).
