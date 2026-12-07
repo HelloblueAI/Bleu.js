@@ -88,7 +88,7 @@ jobs:
           cache: 'pip'
 
       - name: Install security tooling
-        # Bandit/Safety/pip-audit do not need the full [ci] install (torch, TF, qiskit, …).
+        # Bandit/Safety/pip-audit do not need the full [ci] install (torch, TF, qiskit, ...).
         # Export locked requirements from pyproject.toml and audit that set instead.
         run: |
           python -m pip install --upgrade pip
