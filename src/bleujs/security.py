@@ -69,12 +69,29 @@ def _load_fernet_key(encryption_key: str | bytes) -> bytes:
         ) from exc
 
 
+_NON_STRING_JSON_KEY_ERROR = "JSON object keys must be strings at every nesting level"
+
+
+def _validate_string_dict_keys(data: Any) -> None:
+    """Require str keys on all dicts (nested); reject int/mixed key types."""
+    if isinstance(data, dict):
+        for key, value in data.items():
+            if not isinstance(key, str):
+                raise SecurityError(_NON_STRING_JSON_KEY_ERROR)
+            _validate_string_dict_keys(value)
+    elif isinstance(data, (list, tuple)):
+        for item in data:
+            _validate_string_dict_keys(item)
+
+
 def _canonical_json_text(data: Any) -> str:
     """
     Canonical JSON for encrypt, hash, and integrity comparison.
 
-    Equal dicts with different key order produce identical output.
+    All dict keys must be strings (validated before dump). Equal dicts with
+    different key order produce identical output.
     """
+    _validate_string_dict_keys(data)
     try:
         return json.dumps(
             data,
@@ -94,6 +111,8 @@ def _canonical_json_text(data: Any) -> str:
             raise SecurityError(
                 "JSON payload must not contain NaN or Infinity"
             ) from exc
+        if "not iterable" in message or "not supported" in message:
+            raise SecurityError(_NON_STRING_JSON_KEY_ERROR) from exc
         raise SecurityError(f"Payload is not JSON-serializable: {exc}") from exc
 
 
@@ -338,6 +357,8 @@ class QuantumSecurityManager:
                     decrypted = await self.decrypt(encrypted_data)
                     ciphertext_ok = _payloads_equal(decrypted, original_data)
                 except SecurityError as exc:
+                    if _NON_STRING_JSON_KEY_ERROR in str(exc):
+                        raise
                     decrypt_error = str(exc)
                     ciphertext_ok = False
 
@@ -358,11 +379,8 @@ class QuantumSecurityManager:
                 logger.warning("Data integrity check failed")
 
             return integrity_check
-        except SecurityError as exc:
-            return {
-                "valid": False,
-                "error": str(exc),
-            }
+        except SecurityError:
+            raise
         except Exception as e:
             logger.error("Integrity verification failed: %s", e)
             return {

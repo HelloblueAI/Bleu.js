@@ -140,6 +140,46 @@ class TestCanonicalJson:
         with pytest.raises(SecurityError, match="Infinity"):
             manager.encrypt_sync(float("inf"))
 
+    def test_nested_dict_reordered_string_keys_verify_ok(self, manager):
+        original_a = {"outer": {"z": 1, "y": 2}, "a": [{"b": 2, "a": 1}]}
+        original_b = {"a": [{"a": 1, "b": 2}], "outer": {"y": 2, "z": 1}}
+        enc = manager.encrypt_sync(original_a)
+        hashes = manager.generate_hashes_sync(original_b)
+        result = manager.verify_integrity_sync(original_b, enc, hashes)
+        assert result["valid"] is True
+
+
+class TestStringDictKeysRequired:
+    """Non-string dict keys must raise SecurityError on all canonical paths."""
+
+    @pytest.mark.parametrize(
+        "operation",
+        ["encrypt", "generate_hashes", "verify_integrity"],
+    )
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {1: "value"},
+            {2: "a", "10": "b"},
+            {1: "int", "1": "str"},
+            {"ok": {99: "nested"}},
+            [{"inner": {7: "x"}}],
+        ],
+        ids=["int_key", "mixed_int_str", "int_and_str_one", "nested", "list_nested"],
+    )
+    def test_non_string_keys_raise_security_error(self, manager, operation, payload):
+        if operation == "encrypt":
+            with pytest.raises(SecurityError, match="string"):
+                manager.encrypt_sync(payload)
+        elif operation == "generate_hashes":
+            with pytest.raises(SecurityError, match="string"):
+                manager.generate_hashes_sync(payload)
+        else:
+            enc = manager.encrypt_sync({"safe": "payload"})
+            hashes = manager.generate_hashes_sync({"safe": "payload"})
+            with pytest.raises(SecurityError, match="string"):
+                manager.verify_integrity_sync(payload, enc, hashes)
+
 
 class TestCryptographyRequired:
     def test_encrypt_without_cryptography_raises(self, monkeypatch, fernet_key):
