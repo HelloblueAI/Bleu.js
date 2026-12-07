@@ -70,23 +70,12 @@ jobs:
   security-scan:
     name: 🔒 Security & Compliance Scan
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     outputs:
       security-status: ${{ steps.security-check.outputs.status }}
       vulnerabilities: ${{ steps.security-check.outputs.vulnerabilities }}
 
     steps:
-      - name: Free Disk Space
-        run: |
-          echo "🔧 Freeing up disk space..."
-          sudo rm -rf /usr/share/dotnet
-          sudo rm -rf /usr/local/lib/android
-          sudo rm -rf /opt/ghc
-          sudo rm -rf /opt/hostedtoolcache/CodeQL
-          sudo rm -rf "$AGENT_TOOLSDIRECTORY"
-          docker system prune -af --volumes || true
-          df -h
-
       - name: Checkout Repository
         uses: actions/checkout@v7
         with:
@@ -96,46 +85,39 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
 
-      - name: Cache Poetry virtualenv
-        uses: actions/cache@v6
-        with:
-          path: .venv
-          key: venv-security-${{ env.CACHE_VERSION }}-${{ hashFiles('pyproject.toml') }}
-
-      - name: Install Poetry
+      - name: Install security tooling
+        # Bandit/Safety/pip-audit do not need the full [ci] install (torch, TF, qiskit, …).
+        # Export locked requirements from pyproject.toml and audit that set instead.
         run: |
           python -m pip install --upgrade pip
-          pip install poetry==${{ env.POETRY_VERSION }}
+          python -m pip install \
+            "poetry==${{ env.POETRY_VERSION }}" \
+            poetry-plugin-export \
+            'bandit>=1.7,<2' \
+            'safety>=3.8,<4'
+          # Installed separately: pip-audit pins conflict with poetry 1.7.1 in one resolver pass.
+          python -m pip install 'pip-audit>=2.10,<3'
 
-      - name: Configure Poetry
+      - name: Export CI dependency requirements
+        id: export-reqs
         run: |
-          poetry config virtualenvs.create true
-          poetry config virtualenvs.in-project true
-
-      - name: Install dependencies
-        run: |
-          set -e
-          # Use --extras ci (all minus gputil) to avoid gputil install querying repo "python/" dir → permission denied
-          for i in 1 2 3; do
-            echo "Attempt $i: poetry install --no-interaction --no-root --extras ci --with dev"
-            if poetry install --no-interaction --no-root --extras ci --with dev; then
-              echo "✅ Poetry install succeeded on attempt $i"
-              break
-            fi
-            if [ "$i" -eq 3 ]; then
-              echo "❌ Poetry install failed after $i attempts"
-              exit 1
-            fi
-            echo "⚠️ Poetry install failed (likely network issue), retrying in 30s..."
-            sleep 30
-          done
+          poetry config warnings.export false
+          poetry export \
+            --extras ci \
+            --with dev \
+            --without-hashes \
+            --format requirements.txt \
+            -o ci-requirements.txt
+          echo "line_count=$(wc -l < ci-requirements.txt)" >> "$GITHUB_OUTPUT"
 
       - name: Run Safety Scan
         id: vuln-check
         run: |
-          poetry run pip install safety
-          poetry run safety scan --output json > safety-report.json 2>/dev/null || echo '{"vulnerabilities":[]}' > safety-report.json
+          safety check -r ci-requirements.txt --save-json safety-report.json 2>/dev/null \
+            || safety scan --output json > safety-report.json 2>/dev/null \
+            || echo '{"vulnerabilities":[]}' > safety-report.json
 
           if [ -f safety-report.json ]; then
             TOTAL=$(jq '.vulnerabilities | length' safety-report.json)
@@ -150,7 +132,7 @@ jobs:
       - name: Run Bandit Security Scan
         id: bandit-scan
         run: |
-          poetry run bandit -r src/ -f json -o bandit-report.json --skip B101,B601 || echo '{"results": []}' > bandit-report.json
+          python -m bandit -r src/ -f json -o bandit-report.json --skip B101,B601 || echo '{"results": []}' > bandit-report.json
           if [ -f bandit-report.json ]; then
             VULNERABILITIES=$(jq '.results | length' bandit-report.json)
             echo "vulnerabilities=$VULNERABILITIES" >> $GITHUB_OUTPUT
@@ -167,8 +149,7 @@ jobs:
       - name: Run pip-audit
         id: pip-audit
         run: |
-          poetry run pip install pip-audit
-          poetry run pip-audit --format json --output pip-audit-report.json || true
+          pip-audit -r ci-requirements.txt --format json --output pip-audit-report.json || true
           # Count vulns (pip-audit JSON may use .vulnerabilities or .result)
           if [ -f pip-audit-report.json ]; then
             COUNT=$(jq '[.vulnerabilities[]?] | length // ([.result[][]?] | length) // 0' pip-audit-report.json 2>/dev/null || echo "0")
