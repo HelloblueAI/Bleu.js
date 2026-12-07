@@ -148,9 +148,9 @@ async def generate_api_key(
 
 ### Data Protection
 
-- End-to-end encryption
-- Quantum-resistant cryptography
-- Differential privacy
+- Authenticated encryption (Fernet via `cryptography` in `bleujs.security`)
+- Integrity verification (hash + decrypt checks)
+- Optional multi-round SHA-512 hashing (hardening only)
 - Secure key management
 
 ### Access Control

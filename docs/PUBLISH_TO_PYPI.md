@@ -227,7 +227,7 @@ This major update delivers everything promised:
 • Complete quantum computing integration
 • Full ML training pipeline
 • Performance monitoring
-• Quantum-resistant security
+• Fernet encryption helpers (`bleujs.security`; requires `cryptography`)
 • 40x smaller core package
 
 Try it: pip install bleu-js

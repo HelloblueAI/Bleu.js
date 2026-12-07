@@ -18,7 +18,7 @@ Version 1.2.0 is a **major improvement** that makes Bleu.js work exactly as docu
 ### New Modules (Now Actually Exist!)
 
 - ✅ `bleujs.monitoring` - Performance tracking
-- ✅ `bleujs.security` - Quantum-resistant security
+- ✅ `bleujs.security` - Fernet encryption and integrity helpers (`pip install cryptography`)
 - ✅ Complete `bleujs.quantum` - Quantum computing features
 - ✅ Complete `bleujs.ml` - Machine learning features
 - ✅ Enhanced `bleujs.core` - Main BleuJS class
@@ -240,29 +240,31 @@ report = await tracker.generate_report()
 **After (v1.2.0):**
 
 ```python
-# Now built-in with quantum resistance!
+# Built-in Fernet encryption (requires: pip install cryptography)
 from bleujs.security import QuantumSecurityManager
 
 security = QuantumSecurityManager(
     encryption_level='military',
-    quantum_resistant=True
+    quantum_resistant=True,
+    encryption_key='your-secret',
 )
 
 # Encrypt sensitive data
 encrypted = await security.encrypt(sensitive_data)
+decrypted = await security.decrypt(encrypted)
 
 # Generate secure hashes
-hashes = await security.generate_hashes(data, algorithm='quantum_sha256')
+hashes = await security.generate_hashes(data)
 
-# Verify integrity
+# Verify integrity (hashes + ciphertext)
 valid = await security.verify_integrity(original, encrypted, hashes)
 ```
 
 **Migration Steps:**
 
 1. Replace custom security code
-2. Use built-in QuantumSecurityManager
-3. Get quantum-resistant encryption! 🔒
+2. Use built-in QuantumSecurityManager with `cryptography` installed
+3. Use `encrypt` / `decrypt` and `verify_integrity` for authenticated payloads
 
 ---
 

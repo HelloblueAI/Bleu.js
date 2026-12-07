@@ -23,7 +23,7 @@
 - Advanced optimization algorithms
 - Quantum-enhanced neural networks
 - Real-time quantum state processing
-- Quantum-resistant encryption
+- Authenticated encryption via `bleujs.security` (Fernet; requires `cryptography`)
 
 ### Military-Grade Security
 - Quantum encryption
@@ -94,7 +94,7 @@
 - Advanced Security Protocols
 - Performance Optimization
 - Neural Architecture Search
-- Quantum-Resistant Encryption
+- Fernet-based SDK encryption helpers
 - Cross-Modal Learning
 - Real-time Translation
 - Automated Security

@@ -1,13 +1,18 @@
 """
 Security features for Bleu.js.
 
-Encryption: Fernet (AES-256-GCM) when cryptography is available; otherwise
-SHA-256-based. "Quantum-resistant" hashing is multi-round SHA-512 (hardening
-only), not NIST post-quantum (e.g. Kyber/Dilithium). Sync wrappers are
-provided for encrypt, generate_hashes, and verify_integrity.
+Symmetric encryption uses Fernet (authenticated encryption from the
+``cryptography`` package). Integrity checks compare content hashes and
+authenticated ciphertext; tampering fails verification or decrypt.
+
+Multi-round SHA-512 hashing (``quantum_resistant=True``) is optional hardening
+only — not NIST PQC (e.g. Kyber/Dilithium).
 """
 
+from __future__ import annotations
+
 import asyncio
+import base64
 import hashlib
 import json
 import logging
@@ -17,168 +22,189 @@ from typing import Any, Dict, Optional
 logger = logging.getLogger(__name__)
 
 
+class SecurityError(Exception):
+    """Base class for Bleu.js security errors."""
+
+
+class CryptographyRequiredError(SecurityError):
+    """Raised when the cryptography library is required but not installed."""
+
+
+class InsecureEncryptionDisabledError(SecurityError):
+    """Raised when a legacy unsafe code path would have run."""
+
+
+def _fernet_key_from_secret(secret: str) -> bytes:
+    digest = hashlib.sha256(secret.encode("utf-8")).digest()
+    return base64.urlsafe_b64encode(digest)
+
+
 class QuantumSecurityManager:
     """
     Manage encryption and hashing for Bleu.js.
 
-    - **Encryption:** "military" uses Fernet (AES-256-GCM) when the
-      cryptography library is installed; otherwise SHA-256-based.
-    - **"Quantum-resistant" hashing:** Multi-round SHA-512 (10 rounds) for
-      extra hardening. This is not NIST post-quantum (e.g. Kyber, Dilithium).
-      Use encrypt_sync / generate_hashes_sync / verify_integrity_sync from
-      sync code to avoid managing event loops.
+    **Encryption:** Fernet when ``cryptography`` is installed (both
+    ``standard`` and ``military`` levels). Without ``cryptography``, encrypt
+    and decrypt raise ``CryptographyRequiredError``.
 
-    Args:
-        encryption_level (str): 'standard' or 'military'
-        quantum_resistant (bool): Use multi-round SHA-512 for hashes
+    **Multi-round SHA-512:** Optional extra hashing rounds when
+    ``quantum_resistant=True`` (hardening only; not NIST PQC).
 
-    Example:
-        >>> security = QuantumSecurityManager(
-        ...     encryption_level='military',
-        ...     quantum_resistant=True
-        ... )
-        >>> encrypted = security.encrypt_sync(sensitive_data)
+    Sync wrappers: ``encrypt_sync``, ``decrypt_sync``, ``generate_hashes_sync``,
+    ``verify_integrity_sync``.
     """
+
+    FERNET_ALGORITHM_LABEL = "Fernet"
 
     def __init__(
         self,
         encryption_level: str = "standard",
         quantum_resistant: bool = False,
+        encryption_key: Optional[str] = None,
         **kwargs,
     ):
-        """Initialize quantum security manager."""
+        """Initialize security manager."""
         self.encryption_level = encryption_level
         self.quantum_resistant = quantum_resistant
         self.config = kwargs
 
-        logger.info(f"Initialized QuantumSecurityManager")
-        logger.info(f"Encryption level: {encryption_level}")
-        logger.info(f"Quantum resistant: {quantum_resistant}")
-
-        # Check for cryptography library
         self.cryptography_available = self._check_cryptography()
+        self._fernet_key: Optional[bytes] = None
+        if self.cryptography_available:
+            if encryption_key is not None:
+                self._fernet_key = _fernet_key_from_secret(encryption_key)
+            else:
+                from cryptography.fernet import Fernet
+
+                self._fernet_key = Fernet.generate_key()
+
+        logger.info("Initialized QuantumSecurityManager")
+        logger.info("Encryption level: %s", encryption_level)
+        logger.info("Multi-round SHA-512 hashes: %s", quantum_resistant)
 
     def _check_cryptography(self) -> bool:
-        """Check if cryptography library is available."""
         try:
-            import cryptography
+            import cryptography  # noqa: F401
 
-            logger.info("✅ Cryptography library available")
+            logger.info("Cryptography library available")
             return True
         except ImportError:
-            logger.warning("⚠️  Cryptography library not installed")
-            logger.warning("   For full security features: pip install cryptography")
+            logger.warning(
+                "Cryptography library not installed. "
+                "Install with: pip install cryptography"
+            )
             return False
+
+    def _require_fernet(self):
+        if not self.cryptography_available or self._fernet_key is None:
+            raise CryptographyRequiredError(
+                "Encryption requires the 'cryptography' package. "
+                "Install with: pip install cryptography"
+            )
+        from cryptography.fernet import Fernet
+
+        return Fernet(self._fernet_key)
+
+    def _payload_encrypt(self, data_str: str) -> str:
+        cipher = self._require_fernet()
+        token = cipher.encrypt(data_str.encode("utf-8"))
+        return token.decode("ascii")
+
+    def _payload_decrypt(self, token_str: str) -> str:
+        cipher = self._require_fernet()
+        from cryptography.fernet import InvalidToken
+
+        try:
+            return cipher.decrypt(token_str.encode("ascii")).decode("utf-8")
+        except InvalidToken as exc:
+            raise SecurityError("Ciphertext authentication failed (tampered or wrong key)") from exc
 
     async def encrypt(
         self, data: Any, quantum_resistant: bool = True, **kwargs
     ) -> Dict[str, Any]:
         """
-        Encrypt data with optional quantum-resistant algorithms.
+        Encrypt data using Fernet authenticated encryption.
 
         Args:
-            data: Data to encrypt
-            quantum_resistant: Use quantum-resistant encryption
-            **kwargs: Additional options
+            data: JSON-serializable data to encrypt
+            quantum_resistant: Included in result metadata when multi-round
+                hashes are enabled on the manager (does not change cipher)
 
         Returns:
-            Encrypted data dictionary
+            Dict with ``encrypted``, ``data`` (Fernet token string), and metadata.
         """
-        logger.info("🔐 Encrypting data...")
-
+        logger.info("Encrypting data...")
         try:
-            # Convert data to string for encryption
             data_str = json.dumps(data, default=str)
-
-            if self.cryptography_available and self.encryption_level == "military":
-                encrypted_data = self._military_grade_encryption(data_str)
-            else:
-                # Fallback to hash-based encryption
-                encrypted_data = self._basic_encryption(data_str)
-
+            encrypted_token = self._payload_encrypt(data_str)
             result = {
                 "encrypted": True,
-                "data": encrypted_data,
+                "data": encrypted_token,
                 "encryption_level": self.encryption_level,
-                "quantum_resistant": quantum_resistant and self.quantum_resistant,
-                "algorithm": (
-                    "AES-256-GCM" if self.cryptography_available else "SHA-256"
+                "multi_round_sha512_hashes": bool(
+                    quantum_resistant and self.quantum_resistant
                 ),
+                "algorithm": self.FERNET_ALGORITHM_LABEL,
             }
-
-            logger.info("✅ Data encrypted successfully")
+            logger.info("Data encrypted successfully")
             return result
-
+        except SecurityError:
+            raise
         except Exception as e:
-            logger.error(f"❌ Encryption failed: {e}")
+            logger.error("Encryption failed: %s", e)
             return {
                 "encrypted": False,
                 "error": str(e),
             }
 
-    def _military_grade_encryption(self, data_str: str) -> str:
-        """Perform military-grade encryption."""
-        try:
-            from cryptography.fernet import Fernet
-
-            # Generate key
-            key = Fernet.generate_key()
-            cipher = Fernet(key)
-
-            # Encrypt
-            encrypted = cipher.encrypt(data_str.encode())
-
-            logger.info("✅ Military-grade encryption applied")
-            return encrypted.hex()
-
-        except Exception as e:
-            logger.warning(f"Military encryption failed: {e}, using fallback")
-            return self._basic_encryption(data_str)
-
-    def _basic_encryption(self, data_str: str) -> str:
-        """Basic encryption using SHA-256."""
-        # Use SHA-256 for basic encryption (one-way hash)
-        hash_obj = hashlib.sha256(data_str.encode())
-        return hash_obj.hexdigest()
-
-    async def generate_hashes(
-        self, data: Any, algorithm: str = "quantum_sha256", **kwargs
-    ) -> Dict[str, str]:
+    async def decrypt(self, encrypted_payload: Dict[str, Any], **kwargs) -> Any:
         """
-        Generate secure hashes for data.
+        Decrypt a payload produced by :meth:`encrypt`.
 
         Args:
-            data: Data to hash
-            algorithm: Hash algorithm to use
-            **kwargs: Additional options
+            encrypted_payload: Dict with ``data`` (Fernet token string).
 
         Returns:
-            Dictionary of hashes
+            Original JSON-deserialized object.
         """
-        logger.info(f"🔑 Generating hashes with {algorithm}...")
+        if not encrypted_payload.get("encrypted"):
+            raise SecurityError("Payload is not marked as encrypted")
+        token = encrypted_payload.get("data")
+        if not isinstance(token, str):
+            raise SecurityError("Missing or invalid ciphertext in payload")
+        plain = self._payload_decrypt(token)
+        return json.loads(plain)
 
+    def decrypt_sync(self, encrypted_payload: Dict[str, Any], **kwargs: Any) -> Any:
+        """Synchronous wrapper for :meth:`decrypt`."""
+        return asyncio.run(self.decrypt(encrypted_payload, **kwargs))
+
+    async def generate_hashes(
+        self, data: Any, algorithm: str = "sha256", **kwargs
+    ) -> Dict[str, str]:
+        """Generate SHA-256 / SHA-512 hashes (and optional multi-round SHA-512)."""
+        logger.info("Generating hashes (algorithm=%s)...", algorithm)
         try:
             data_str = json.dumps(data, default=str)
+            encoded = data_str.encode("utf-8")
 
             hashes = {
-                "sha256": hashlib.sha256(data_str.encode()).hexdigest(),
-                "sha512": hashlib.sha512(data_str.encode()).hexdigest(),
+                "sha256": hashlib.sha256(encoded).hexdigest(),
+                "sha512": hashlib.sha512(encoded).hexdigest(),
             }
 
             if self.quantum_resistant:
-                # Simulate quantum-resistant hash
-                hashes["quantum_hash"] = self._quantum_resistant_hash(data_str)
+                hashes["multi_round_sha512"] = self._multi_round_sha512(data_str)
 
-            logger.info("✅ Hashes generated successfully")
+            logger.info("Hashes generated successfully")
             return hashes
-
         except Exception as e:
-            logger.error(f"❌ Hash generation failed: {e}")
+            logger.error("Hash generation failed: %s", e)
             return {"error": str(e)}
 
-    def _quantum_resistant_hash(self, data_str: str) -> str:
-        """Multi-round SHA-512 (hardening only; not NIST post-quantum)."""
-        hash_value = data_str.encode()
+    def _multi_round_sha512(self, data_str: str) -> str:
+        """Multi-round SHA-512 (hardening only; not NIST PQC)."""
+        hash_value = data_str.encode("utf-8")
         for _ in range(10):
             hash_value = hashlib.sha512(hash_value).digest()
         return hash_value.hex()
@@ -186,19 +212,15 @@ class QuantumSecurityManager:
     def encrypt_sync(
         self, data: Any, quantum_resistant: bool = True, **kwargs: Any
     ) -> Dict[str, Any]:
-        """Synchronous wrapper for encrypt(). Use from sync code only (not from async).
-        Note: uses asyncio.run(); do not call from code that already has a running event loop.
-        """
+        """Synchronous wrapper for :meth:`encrypt`."""
         return asyncio.run(
             self.encrypt(data, quantum_resistant=quantum_resistant, **kwargs)
         )
 
     def generate_hashes_sync(
-        self, data: Any, algorithm: str = "quantum_sha256", **kwargs: Any
+        self, data: Any, algorithm: str = "sha256", **kwargs: Any
     ) -> Dict[str, str]:
-        """Synchronous wrapper for generate_hashes(). Use from sync code only (not from async).
-        Note: uses asyncio.run(); do not call from code that already has a running event loop.
-        """
+        """Synchronous wrapper for :meth:`generate_hashes`."""
         return asyncio.run(self.generate_hashes(data, algorithm=algorithm, **kwargs))
 
     def verify_integrity_sync(
@@ -208,9 +230,7 @@ class QuantumSecurityManager:
         hashes: Dict[str, str],
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        """Synchronous wrapper for verify_integrity(). Use from sync code only (not from async).
-        Note: uses asyncio.run(); do not call from code that already has a running event loop.
-        """
+        """Synchronous wrapper for :meth:`verify_integrity`."""
         return asyncio.run(
             self.verify_integrity(original_data, encrypted_data, hashes, **kwargs)
         )
@@ -223,63 +243,67 @@ class QuantumSecurityManager:
         **kwargs: Any,
     ) -> Dict[str, Any]:
         """
-        Verify data integrity.
-
-        Args:
-            original_data: Original data
-            encrypted_data: Encrypted data
-            hashes: Hash values to verify against
-            **kwargs: Additional options
-
-        Returns:
-            Verification results
+        Verify hashes and that ciphertext decrypts to ``original_data``.
         """
-        logger.info("✅ Verifying data integrity...")
-
+        logger.info("Verifying data integrity...")
         try:
-            # Re-generate hashes from original data
             new_hashes = await self.generate_hashes(original_data)
+            hash_ok = hashes.get("sha256") == new_hashes.get("sha256")
 
-            # Compare hashes
-            integrity_check = {
-                "valid": hashes.get("sha256") == new_hashes.get("sha256"),
-                "algorithm": "sha256",
+            ciphertext_ok = False
+            decrypt_error: Optional[str] = None
+            if encrypted_data.get("encrypted") and isinstance(
+                encrypted_data.get("data"), str
+            ):
+                try:
+                    decrypted = await self.decrypt(encrypted_data)
+                    ciphertext_ok = json.dumps(decrypted, default=str) == json.dumps(
+                        original_data, default=str
+                    )
+                except SecurityError as exc:
+                    decrypt_error = str(exc)
+                    ciphertext_ok = False
+
+            valid = bool(hash_ok and ciphertext_ok)
+            integrity_check: Dict[str, Any] = {
+                "valid": valid,
+                "hash_match": hash_ok,
+                "ciphertext_match": ciphertext_ok,
+                "algorithm": self.FERNET_ALGORITHM_LABEL,
                 "timestamp": str(secrets.randbits(64)),
             }
+            if decrypt_error:
+                integrity_check["decrypt_error"] = decrypt_error
 
-            if integrity_check["valid"]:
-                logger.info("✅ Data integrity verified")
+            if valid:
+                logger.info("Data integrity verified")
             else:
-                logger.warning("⚠️  Data integrity check failed")
+                logger.warning("Data integrity check failed")
 
             return integrity_check
-
         except Exception as e:
-            logger.error(f"❌ Integrity verification failed: {e}")
+            logger.error("Integrity verification failed: %s", e)
             return {
                 "valid": False,
                 "error": str(e),
             }
 
     def generate_secure_token(self, length: int = 32) -> str:
-        """
-        Generate a secure random token.
-
-        Args:
-            length: Token length in bytes
-
-        Returns:
-            Secure random token
-        """
+        """Generate a URL-safe random token."""
         token = secrets.token_urlsafe(length)
-        logger.info("✅ Secure token generated")
+        logger.info("Secure token generated")
         return token
 
     def __repr__(self) -> str:
-        return f"QuantumSecurityManager(level='{self.encryption_level}', quantum={self.quantum_resistant})"
+        return (
+            f"QuantumSecurityManager(level={self.encryption_level!r}, "
+            f"multi_round_sha512={self.quantum_resistant})"
+        )
 
 
-# Convenience exports
 __all__ = [
+    "CryptographyRequiredError",
+    "InsecureEncryptionDisabledError",
     "QuantumSecurityManager",
+    "SecurityError",
 ]

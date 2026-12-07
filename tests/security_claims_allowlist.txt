@@ -1,0 +1,2 @@
+# One path per line (docs/foo.md) or path:line to allow a single occurrence.
+# Keep empty unless a documented exception is required.

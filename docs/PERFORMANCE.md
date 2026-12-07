@@ -8,7 +8,7 @@ These figures were published earlier as product claims. This repository does not
 
 - Processing Speed: up to 10x faster than traditional AI with quantum acceleration
 - Accuracy: up to 93.6% in code-analysis workloads with continuous improvement
-- Security: Military-grade encryption with quantum resistance
+- Security: Previously marketed as “military-grade”; SDK ships Fernet-based helpers when `cryptography` is installed (see `bleujs.security`)
 - Scalability: Infinite with intelligent cluster management
 - Resource Usage: Optimized for maximum efficiency with auto-scaling
 - Response Time: Sub-millisecond with intelligent caching

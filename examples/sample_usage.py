@@ -265,7 +265,7 @@ class BleuJSExample:
         logger.info("🔒 Demonstrating quantum security...")
 
         # Encrypt sensitive data
-        logger.info("🔐 Encrypting data with quantum-resistant encryption...")
+        logger.info("🔐 Encrypting data with Fernet (bleujs.security)...")
         encrypted_data = await self.security_manager.encrypt(
             data=data, quantum_resistant=True
         )
@@ -382,7 +382,7 @@ class BleuJSExample:
             "quantum_advantage": {
                 "feature_extraction": "Enhanced with quantum entanglement",
                 "attention_mechanism": "Quantum-enhanced attention",
-                "security": "Quantum-resistant encryption",
+                "security": "Fernet encryption (bleujs.security)",
                 "processing": "Quantum-accelerated computation",
             },
             "recommendations": [
