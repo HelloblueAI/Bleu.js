@@ -8,11 +8,11 @@ import pytest
 
 try:
     from bleujs.security import (
+        _MAX_CANONICAL_JSON_DEPTH,
         CryptographyRequiredError,
         InvalidEncryptionKeyError,
         QuantumSecurityManager,
         SecurityError,
-        _MAX_CANONICAL_JSON_DEPTH,
         generate_fernet_key,
     )
 
