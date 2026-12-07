@@ -21,7 +21,14 @@ def main() -> int:
             passthrough.append(line)
             continue
         match = PKG_RE.match(stripped)
-        key = match.group(1).lower() if match else f"__anon_{len(ordered)}"
+        # Keep environment-/extra-specific lines distinct; only collapse duplicate
+        # unmarked pins for the same package (conflicting bare pins break pip-audit).
+        if ";" in stripped:
+            key = f"line:{stripped.lower()}"
+        elif match:
+            key = match.group(1).lower()
+        else:
+            key = f"__anon_{len(ordered)}"
         ordered[key] = stripped
     out = passthrough + list(ordered.values())
     with open(path, "w", encoding="utf-8") as fh:
