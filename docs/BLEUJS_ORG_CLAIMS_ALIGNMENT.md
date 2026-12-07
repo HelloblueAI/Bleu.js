@@ -47,7 +47,7 @@ Machine-readable: [docs/api/openapi.yaml](api/openapi.yaml).
 ## What NOT to overclaim
 
 - **Quantum:** Local quantum features need optional deps (Qiskit/PennyLane). Default install = API + CLI; quantum is optional.
-- **“Quantum-resistant” crypto** in the SDK = multi-round SHA-512 (hardening), not NIST post-quantum (Kyber/Dilithium). Don’t say “post-quantum” unless we add those.
+- **SDK crypto** uses Fernet (`cryptography`) for encrypt/decrypt; optional multi-round SHA-512 for extra hashing only. Do not imply NIST PQC (Kyber/Dilithium) unless implemented.
 - **QuantumAttention** in code = classical simulation for compatibility; don’t imply it runs real quantum circuits.
 
 ---

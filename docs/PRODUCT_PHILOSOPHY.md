@@ -16,7 +16,7 @@
    The primary experience is the cloud API at bleujs.org. Local quantum/ML are opt-in. That keeps the company focused on a single, scalable surface (API + SDK + CLI) while still offering cutting-edge local capabilities.
 
 4. **Honest positioning**
-   We document what’s quantum (e.g. QuantumFeatureExtractor with Qiskit/PennyLane) and what’s classical simulation (e.g. QuantumAttention). Security claims match implementation (e.g. “quantum-resistant” hashing clarified as multi-round SHA-512). Trust through clarity.
+   We document what’s quantum (e.g. QuantumFeatureExtractor with Qiskit/PennyLane) and what’s classical simulation (e.g. QuantumAttention). Security claims match implementation (Fernet encrypt/decrypt; optional multi-round SHA-512 only). Trust through clarity.
 
 5. **Standards and security**
    One API contract (openapi.yaml), two repos (Bleu.js + backend), no secrets in tree, dependency hygiene (Dependabot, Trivy, policy exceptions documented). So we can scale as a company without technical debt or security theater.

@@ -5,8 +5,8 @@ Run Bleu.js quantum circuits (e.g. teleportation) on IBM Quantum hardware
 via qiskit-ibm-runtime. Requires QISKIT_IBM_TOKEN and optionally
 QISKIT_IBM_INSTANCE.
 
-Install: pip install 'bleu-js[quantum]' and pip install 'bleu-js[ibm]'
-         (or pip install qiskit-ibm-runtime)
+Install: pip install 'bleu-js[quantum,ibm]'
+         (or pip install qiskit-ibm-runtime with the quantum stack)
 Docs: https://bleujs.org
 """
 
