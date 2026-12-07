@@ -241,12 +241,14 @@ report = await tracker.generate_report()
 
 ```python
 # Built-in Fernet encryption (requires: pip install cryptography)
-from bleujs.security import QuantumSecurityManager
+import os
+from bleujs.security import QuantumSecurityManager, generate_fernet_key
 
+# Generate once: print(generate_fernet_key()) and store in BLEUJS_FERNET_KEY
 security = QuantumSecurityManager(
     encryption_level='military',
     quantum_resistant=True,
-    encryption_key='your-secret',
+    encryption_key=os.environ['BLEUJS_FERNET_KEY'],
 )
 
 # Encrypt sensitive data

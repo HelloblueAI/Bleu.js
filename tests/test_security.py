@@ -9,8 +9,10 @@ import pytest
 try:
     from bleujs.security import (
         CryptographyRequiredError,
+        InvalidEncryptionKeyError,
         QuantumSecurityManager,
         SecurityError,
+        generate_fernet_key,
     )
 
     SECURITY_AVAILABLE = True
@@ -19,16 +21,39 @@ except ImportError:
 
 
 @pytest.fixture
-def manager():
-    """QuantumSecurityManager with Fernet (deterministic test key)."""
+def fernet_key():
+    pytest.importorskip("cryptography")
+    return generate_fernet_key()
+
+
+@pytest.fixture
+def manager(fernet_key):
+    """QuantumSecurityManager with a valid Fernet key."""
     if not SECURITY_AVAILABLE:
         pytest.skip("bleujs.security not available")
-    pytest.importorskip("cryptography")
     return QuantumSecurityManager(
         encryption_level="standard",
         quantum_resistant=False,
-        encryption_key="test-encryption-key-32-chars-min!!",
+        encryption_key=fernet_key,
     )
+
+
+class TestFernetKeyValidation:
+    def test_rejects_passphrase(self):
+        pytest.importorskip("cryptography")
+        with pytest.raises(InvalidEncryptionKeyError):
+            QuantumSecurityManager(encryption_key="your-secret")
+
+    def test_rejects_sha256_hex(self):
+        pytest.importorskip("cryptography")
+        with pytest.raises(InvalidEncryptionKeyError):
+            QuantumSecurityManager(
+                encryption_key="a" * 64,
+            )
+
+    def test_accepts_generate_fernet_key(self, fernet_key):
+        mgr = QuantumSecurityManager(encryption_key=fernet_key)
+        assert mgr.encrypt_sync("ok")["encrypted"] is True
 
 
 class TestEncryptDecryptRoundTrip:
@@ -40,20 +65,27 @@ class TestEncryptDecryptRoundTrip:
         decrypted = manager.decrypt_sync(encrypted)
         assert decrypted == original
 
-    def test_military_level_uses_fernet(self, manager):
+    def test_military_level_uses_fernet(self, fernet_key):
         military = QuantumSecurityManager(
             encryption_level="military",
-            encryption_key="test-encryption-key-32-chars-min!!",
+            encryption_key=fernet_key,
         )
         payload = military.encrypt_sync("secret")
         assert payload["algorithm"] == "Fernet"
         assert military.decrypt_sync(payload) == "secret"
 
-    def test_different_keys_fail_decrypt(self, manager):
-        enc = manager.encrypt_sync("data")
-        other = QuantumSecurityManager(encryption_key="other-key-other-key-other-key!!")
+    def test_different_keys_fail_decrypt(self, fernet_key):
+        enc = QuantumSecurityManager(encryption_key=fernet_key).encrypt_sync("data")
+        other = QuantumSecurityManager(encryption_key=generate_fernet_key())
         with pytest.raises(SecurityError):
             other.decrypt_sync(enc)
+
+    def test_same_key_different_ciphertext_nonces(self, fernet_key):
+        mgr = QuantumSecurityManager(encryption_key=fernet_key)
+        e1 = mgr.encrypt_sync("same")
+        e2 = mgr.encrypt_sync("same")
+        assert e1["data"] != e2["data"]
+        assert mgr.decrypt_sync(e1) == mgr.decrypt_sync(e2) == "same"
 
 
 class TestTampering:
@@ -64,6 +96,10 @@ class TestTampering:
         enc["data"] = tampered
         with pytest.raises(SecurityError):
             manager.decrypt_sync(enc)
+
+    def test_garbage_ciphertext_raises_security_error(self, manager):
+        with pytest.raises(SecurityError):
+            manager.decrypt_sync({"encrypted": True, "data": "not-a-fernet-token"})
 
     def test_verify_integrity_fails_on_tampered_ciphertext(self, manager):
         original = {"x": 1}
@@ -83,11 +119,33 @@ class TestTampering:
         assert result["hash_match"] is False
 
 
+class TestCanonicalJson:
+    def test_key_order_independent_integrity(self, manager):
+        original_a = {"b": 1, "a": 2}
+        original_b = {"a": 2, "b": 1}
+        enc = manager.encrypt_sync(original_a)
+        hashes = manager.generate_hashes_sync(original_b)
+        result = manager.verify_integrity_sync(original_b, enc, hashes)
+        assert result["valid"] is True
+
+    def test_nan_rejected_on_encrypt(self, manager):
+        with pytest.raises(SecurityError, match="NaN"):
+            manager.encrypt_sync(float("nan"))
+
+    def test_nan_in_dict_rejected(self, manager):
+        with pytest.raises(SecurityError, match="NaN"):
+            manager.encrypt_sync({"value": float("nan")})
+
+    def test_infinity_rejected(self, manager):
+        with pytest.raises(SecurityError, match="Infinity"):
+            manager.encrypt_sync(float("inf"))
+
+
 class TestCryptographyRequired:
-    def test_encrypt_without_cryptography_raises(self, monkeypatch):
+    def test_encrypt_without_cryptography_raises(self, monkeypatch, fernet_key):
         if not SECURITY_AVAILABLE:
             pytest.skip("bleujs.security not available")
-        mgr = QuantumSecurityManager(encryption_key="test-key")
+        mgr = QuantumSecurityManager(encryption_key=fernet_key)
         monkeypatch.setattr(mgr, "cryptography_available", False)
         monkeypatch.setattr(mgr, "_fernet_key", None)
         with pytest.raises(CryptographyRequiredError):
@@ -100,11 +158,10 @@ class TestGenerateHashesSync:
         assert "sha256" in result and "sha512" in result
         assert len(result["sha256"]) == 64
 
-    def test_multi_round_sha512_when_enabled(self):
-        pytest.importorskip("cryptography")
+    def test_multi_round_sha512_when_enabled(self, fernet_key):
         mgr = QuantumSecurityManager(
             quantum_resistant=True,
-            encryption_key="test-encryption-key-32-chars-min!!",
+            encryption_key=fernet_key,
         )
         result = mgr.generate_hashes_sync("hello")
         assert "multi_round_sha512" in result

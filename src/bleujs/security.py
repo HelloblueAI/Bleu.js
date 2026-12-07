@@ -12,12 +12,12 @@ only — not NIST PQC (e.g. Kyber/Dilithium).
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
 import json
 import logging
+import math
 import secrets
-from typing import Any, Dict, Optional
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -34,18 +34,87 @@ class InsecureEncryptionDisabledError(SecurityError):
     """Raised when a legacy unsafe code path would have run."""
 
 
-def _fernet_key_from_secret(secret: str) -> bytes:
-    digest = hashlib.sha256(secret.encode("utf-8")).digest()
-    return base64.urlsafe_b64encode(digest)
+class InvalidEncryptionKeyError(SecurityError):
+    """Raised when ``encryption_key`` is not a valid Fernet key."""
+
+
+def generate_fernet_key() -> str:
+    """
+    Generate a new Fernet key suitable for :class:`QuantumSecurityManager`.
+
+    Store the result in a secret manager or environment variable; do not use
+    passphrases or human-chosen strings as keys.
+    """
+    from cryptography.fernet import Fernet
+
+    return Fernet.generate_key().decode("ascii")
+
+
+def _load_fernet_key(encryption_key: str | bytes) -> bytes:
+    """Validate and return a Fernet key (url-safe base64, 32 decoded bytes)."""
+    if isinstance(encryption_key, str):
+        key_bytes = encryption_key.strip().encode("ascii")
+    else:
+        key_bytes = encryption_key
+    try:
+        from cryptography.fernet import Fernet
+
+        Fernet(key_bytes)
+        return key_bytes
+    except (TypeError, ValueError) as exc:
+        raise InvalidEncryptionKeyError(
+            "encryption_key must be a Fernet key from Fernet.generate_key() "
+            "or bleujs.security.generate_fernet_key() (url-safe base64, "
+            "32 bytes). Passphrases and SHA-256-derived keys are not accepted."
+        ) from exc
+
+
+def _canonical_json_text(data: Any) -> str:
+    """
+    Canonical JSON for encrypt, hash, and integrity comparison.
+
+    Equal dicts with different key order produce identical output.
+    """
+    try:
+        return json.dumps(
+            data,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+            default=_canonical_json_default,
+        )
+    except (TypeError, ValueError) as exc:
+        message = str(exc).lower()
+        if isinstance(data, float) and (math.isnan(data) or math.isinf(data)):
+            raise SecurityError(
+                "JSON payload must not contain NaN or Infinity"
+            ) from exc
+        if "nan" in message or "infinity" in message or "out of range float" in message:
+            raise SecurityError(
+                "JSON payload must not contain NaN or Infinity"
+            ) from exc
+        raise SecurityError(f"Payload is not JSON-serializable: {exc}") from exc
+
+
+def _canonical_json_default(obj: Any) -> Any:
+    if isinstance(obj, float) and (math.isnan(obj) or math.isinf(obj)):
+        raise SecurityError("JSON payload must not contain NaN or Infinity")
+    return str(obj)
+
+
+def _payloads_equal(a: Any, b: Any) -> bool:
+    return _canonical_json_text(a) == _canonical_json_text(b)
 
 
 class QuantumSecurityManager:
     """
     Manage encryption and hashing for Bleu.js.
 
-    **Encryption:** Fernet when ``cryptography`` is installed (both
-    ``standard`` and ``military`` levels). Without ``cryptography``, encrypt
-    and decrypt raise ``CryptographyRequiredError``.
+    **Encryption:** Fernet when ``cryptography`` is installed. Supply
+    ``encryption_key`` as the string from ``generate_fernet_key()`` or
+    ``Fernet.generate_key().decode()``; passphrases are rejected. Without
+    ``cryptography``, encrypt and decrypt raise ``CryptographyRequiredError``.
 
     **Multi-round SHA-512:** Optional extra hashing rounds when
     ``quantum_resistant=True`` (hardening only; not NIST PQC).
@@ -60,7 +129,7 @@ class QuantumSecurityManager:
         self,
         encryption_level: str = "standard",
         quantum_resistant: bool = False,
-        encryption_key: Optional[str] = None,
+        encryption_key: str | bytes | None = None,
         **kwargs,
     ):
         """Initialize security manager."""
@@ -69,10 +138,10 @@ class QuantumSecurityManager:
         self.config = kwargs
 
         self.cryptography_available = self._check_cryptography()
-        self._fernet_key: Optional[bytes] = None
+        self._fernet_key: bytes | None = None
         if self.cryptography_available:
             if encryption_key is not None:
-                self._fernet_key = _fernet_key_from_secret(encryption_key)
+                self._fernet_key = _load_fernet_key(encryption_key)
             else:
                 from cryptography.fernet import Fernet
 
@@ -117,11 +186,19 @@ class QuantumSecurityManager:
         try:
             return cipher.decrypt(token_str.encode("ascii")).decode("utf-8")
         except InvalidToken as exc:
-            raise SecurityError("Ciphertext authentication failed (tampered or wrong key)") from exc
+            raise SecurityError(
+                "Ciphertext authentication failed (tampered or wrong key)"
+            ) from exc
+
+    def _json_loads_secure(self, plain: str) -> Any:
+        try:
+            return json.loads(plain)
+        except json.JSONDecodeError as exc:
+            raise SecurityError("Decrypted payload is not valid JSON") from exc
 
     async def encrypt(
         self, data: Any, quantum_resistant: bool = True, **kwargs
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """
         Encrypt data using Fernet authenticated encryption.
 
@@ -135,7 +212,7 @@ class QuantumSecurityManager:
         """
         logger.info("Encrypting data...")
         try:
-            data_str = json.dumps(data, default=str)
+            data_str = _canonical_json_text(data)
             encrypted_token = self._payload_encrypt(data_str)
             result = {
                 "encrypted": True,
@@ -157,7 +234,7 @@ class QuantumSecurityManager:
                 "error": str(e),
             }
 
-    async def decrypt(self, encrypted_payload: Dict[str, Any], **kwargs) -> Any:
+    async def decrypt(self, encrypted_payload: dict[str, Any], **kwargs) -> Any:
         """
         Decrypt a payload produced by :meth:`encrypt`.
 
@@ -173,19 +250,19 @@ class QuantumSecurityManager:
         if not isinstance(token, str):
             raise SecurityError("Missing or invalid ciphertext in payload")
         plain = self._payload_decrypt(token)
-        return json.loads(plain)
+        return self._json_loads_secure(plain)
 
-    def decrypt_sync(self, encrypted_payload: Dict[str, Any], **kwargs: Any) -> Any:
+    def decrypt_sync(self, encrypted_payload: dict[str, Any], **kwargs: Any) -> Any:
         """Synchronous wrapper for :meth:`decrypt`."""
         return asyncio.run(self.decrypt(encrypted_payload, **kwargs))
 
     async def generate_hashes(
         self, data: Any, algorithm: str = "sha256", **kwargs
-    ) -> Dict[str, str]:
+    ) -> dict[str, str]:
         """Generate SHA-256 / SHA-512 hashes (and optional multi-round SHA-512)."""
         logger.info("Generating hashes (algorithm=%s)...", algorithm)
         try:
-            data_str = json.dumps(data, default=str)
+            data_str = _canonical_json_text(data)
             encoded = data_str.encode("utf-8")
 
             hashes = {
@@ -198,6 +275,8 @@ class QuantumSecurityManager:
 
             logger.info("Hashes generated successfully")
             return hashes
+        except SecurityError:
+            raise
         except Exception as e:
             logger.error("Hash generation failed: %s", e)
             return {"error": str(e)}
@@ -211,7 +290,7 @@ class QuantumSecurityManager:
 
     def encrypt_sync(
         self, data: Any, quantum_resistant: bool = True, **kwargs: Any
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Synchronous wrapper for :meth:`encrypt`."""
         return asyncio.run(
             self.encrypt(data, quantum_resistant=quantum_resistant, **kwargs)
@@ -219,17 +298,17 @@ class QuantumSecurityManager:
 
     def generate_hashes_sync(
         self, data: Any, algorithm: str = "sha256", **kwargs: Any
-    ) -> Dict[str, str]:
+    ) -> dict[str, str]:
         """Synchronous wrapper for :meth:`generate_hashes`."""
         return asyncio.run(self.generate_hashes(data, algorithm=algorithm, **kwargs))
 
     def verify_integrity_sync(
         self,
         original_data: Any,
-        encrypted_data: Dict[str, Any],
-        hashes: Dict[str, str],
+        encrypted_data: dict[str, Any],
+        hashes: dict[str, str],
         **kwargs: Any,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Synchronous wrapper for :meth:`verify_integrity`."""
         return asyncio.run(
             self.verify_integrity(original_data, encrypted_data, hashes, **kwargs)
@@ -238,10 +317,10 @@ class QuantumSecurityManager:
     async def verify_integrity(
         self,
         original_data: Any,
-        encrypted_data: Dict[str, Any],
-        hashes: Dict[str, str],
+        encrypted_data: dict[str, Any],
+        hashes: dict[str, str],
         **kwargs: Any,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """
         Verify hashes and that ciphertext decrypts to ``original_data``.
         """
@@ -251,21 +330,19 @@ class QuantumSecurityManager:
             hash_ok = hashes.get("sha256") == new_hashes.get("sha256")
 
             ciphertext_ok = False
-            decrypt_error: Optional[str] = None
+            decrypt_error: str | None = None
             if encrypted_data.get("encrypted") and isinstance(
                 encrypted_data.get("data"), str
             ):
                 try:
                     decrypted = await self.decrypt(encrypted_data)
-                    ciphertext_ok = json.dumps(decrypted, default=str) == json.dumps(
-                        original_data, default=str
-                    )
+                    ciphertext_ok = _payloads_equal(decrypted, original_data)
                 except SecurityError as exc:
                     decrypt_error = str(exc)
                     ciphertext_ok = False
 
             valid = bool(hash_ok and ciphertext_ok)
-            integrity_check: Dict[str, Any] = {
+            integrity_check: dict[str, Any] = {
                 "valid": valid,
                 "hash_match": hash_ok,
                 "ciphertext_match": ciphertext_ok,
@@ -281,6 +358,11 @@ class QuantumSecurityManager:
                 logger.warning("Data integrity check failed")
 
             return integrity_check
+        except SecurityError as exc:
+            return {
+                "valid": False,
+                "error": str(exc),
+            }
         except Exception as e:
             logger.error("Integrity verification failed: %s", e)
             return {
@@ -304,6 +386,8 @@ class QuantumSecurityManager:
 __all__ = [
     "CryptographyRequiredError",
     "InsecureEncryptionDisabledError",
+    "InvalidEncryptionKeyError",
     "QuantumSecurityManager",
     "SecurityError",
+    "generate_fernet_key",
 ]

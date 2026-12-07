@@ -11,9 +11,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-FORBIDDEN = re.compile(
-    r"quantum-resistant|post-quantum|quantum-safe", re.IGNORECASE
-)
+FORBIDDEN = re.compile(r"quantum-resistant|post-quantum|quantum-safe", re.IGNORECASE)
 
 SCAN_PATHS = [
     REPO_ROOT / "src" / "bleujs",
