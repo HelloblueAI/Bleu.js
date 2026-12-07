@@ -70,18 +70,75 @@ def _load_fernet_key(encryption_key: str | bytes) -> bytes:
 
 
 _NON_STRING_JSON_KEY_ERROR = "JSON object keys must be strings at every nesting level"
+_CIRCULAR_JSON_ERROR = "JSON payload contains a circular reference"
+_MAX_CANONICAL_JSON_DEPTH = 512
+_MAX_DEPTH_JSON_ERROR = (
+    f"JSON payload exceeds maximum nesting depth ({_MAX_CANONICAL_JSON_DEPTH})"
+)
 
 
 def _validate_string_dict_keys(data: Any) -> None:
-    """Require str keys on all dicts (nested); reject int/mixed key types."""
-    if isinstance(data, dict):
-        for key, value in data.items():
-            if not isinstance(key, str):
-                raise SecurityError(_NON_STRING_JSON_KEY_ERROR)
-            _validate_string_dict_keys(value)
-    elif isinstance(data, (list, tuple)):
-        for item in data:
-            _validate_string_dict_keys(item)
+    """
+    Require str keys on all dicts; reject cycles and excessive nesting.
+
+    Uses an iterative walk with an active-path set (``id()`` on enter/exit) so
+    shared non-circular subgraphs remain valid.
+    """
+    stack: list[tuple[str, Any]] = [("enter", data)]
+    active_path: set[int] = set()
+    depth = 0
+
+    while stack:
+        phase, obj = stack.pop()
+        if phase == "exit":
+            if isinstance(obj, (dict, list, tuple)):
+                active_path.discard(id(obj))
+                depth -= 1
+            continue
+
+        if isinstance(obj, dict):
+            if depth >= _MAX_CANONICAL_JSON_DEPTH:
+                raise SecurityError(_MAX_DEPTH_JSON_ERROR)
+            container_id = id(obj)
+            if container_id in active_path:
+                raise SecurityError(_CIRCULAR_JSON_ERROR)
+            active_path.add(container_id)
+            depth += 1
+            stack.append(("exit", obj))
+            for key, value in reversed(list(obj.items())):
+                if not isinstance(key, str):
+                    raise SecurityError(_NON_STRING_JSON_KEY_ERROR)
+                if isinstance(value, (dict, list, tuple)):
+                    stack.append(("enter", value))
+        elif isinstance(obj, (list, tuple)):
+            if depth >= _MAX_CANONICAL_JSON_DEPTH:
+                raise SecurityError(_MAX_DEPTH_JSON_ERROR)
+            container_id = id(obj)
+            if container_id in active_path:
+                raise SecurityError(_CIRCULAR_JSON_ERROR)
+            active_path.add(container_id)
+            depth += 1
+            stack.append(("exit", obj))
+            for item in reversed(obj):
+                if isinstance(item, (dict, list, tuple)):
+                    stack.append(("enter", item))
+
+
+def _map_json_serialization_error(exc: BaseException, data: Any) -> SecurityError:
+    message = str(exc).lower()
+    if isinstance(exc, RecursionError):
+        return SecurityError(_MAX_DEPTH_JSON_ERROR)
+    if isinstance(data, float) and (math.isnan(data) or math.isinf(data)):
+        return SecurityError("JSON payload must not contain NaN or Infinity")
+    if "nan" in message or "infinity" in message or "out of range float" in message:
+        return SecurityError("JSON payload must not contain NaN or Infinity")
+    if "circular" in message:
+        return SecurityError(_CIRCULAR_JSON_ERROR)
+    if "not iterable" in message or "not supported" in message:
+        return SecurityError(_NON_STRING_JSON_KEY_ERROR)
+    if isinstance(exc, TypeError) and "bytes" in message:
+        return SecurityError("JSON payload must not contain bytes objects")
+    return SecurityError(f"Payload is not JSON-serializable: {exc}")
 
 
 def _canonical_json_text(data: Any) -> str:
@@ -91,8 +148,8 @@ def _canonical_json_text(data: Any) -> str:
     All dict keys must be strings (validated before dump). Equal dicts with
     different key order produce identical output.
     """
-    _validate_string_dict_keys(data)
     try:
+        _validate_string_dict_keys(data)
         return json.dumps(
             data,
             sort_keys=True,
@@ -101,24 +158,17 @@ def _canonical_json_text(data: Any) -> str:
             allow_nan=False,
             default=_canonical_json_default,
         )
-    except (TypeError, ValueError) as exc:
-        message = str(exc).lower()
-        if isinstance(data, float) and (math.isnan(data) or math.isinf(data)):
-            raise SecurityError(
-                "JSON payload must not contain NaN or Infinity"
-            ) from exc
-        if "nan" in message or "infinity" in message or "out of range float" in message:
-            raise SecurityError(
-                "JSON payload must not contain NaN or Infinity"
-            ) from exc
-        if "not iterable" in message or "not supported" in message:
-            raise SecurityError(_NON_STRING_JSON_KEY_ERROR) from exc
-        raise SecurityError(f"Payload is not JSON-serializable: {exc}") from exc
+    except SecurityError:
+        raise
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise _map_json_serialization_error(exc, data) from exc
 
 
 def _canonical_json_default(obj: Any) -> Any:
     if isinstance(obj, float) and (math.isnan(obj) or math.isinf(obj)):
         raise SecurityError("JSON payload must not contain NaN or Infinity")
+    if isinstance(obj, (bytes, bytearray, memoryview)):
+        raise SecurityError("JSON payload must not contain bytes objects")
     return str(obj)
 
 
@@ -357,9 +407,16 @@ class QuantumSecurityManager:
                     decrypted = await self.decrypt(encrypted_data)
                     ciphertext_ok = _payloads_equal(decrypted, original_data)
                 except SecurityError as exc:
-                    if _NON_STRING_JSON_KEY_ERROR in str(exc):
+                    msg = str(exc)
+                    if (
+                        _NON_STRING_JSON_KEY_ERROR in msg
+                        or _CIRCULAR_JSON_ERROR in msg
+                        or "maximum nesting depth" in msg
+                        or "NaN" in msg
+                        or "bytes objects" in msg
+                    ):
                         raise
-                    decrypt_error = str(exc)
+                    decrypt_error = msg
                     ciphertext_ok = False
 
             valid = bool(hash_ok and ciphertext_ok)

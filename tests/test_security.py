@@ -12,6 +12,7 @@ try:
         InvalidEncryptionKeyError,
         QuantumSecurityManager,
         SecurityError,
+        _MAX_CANONICAL_JSON_DEPTH,
         generate_fernet_key,
     )
 
@@ -178,6 +179,92 @@ class TestStringDictKeysRequired:
             enc = manager.encrypt_sync({"safe": "payload"})
             hashes = manager.generate_hashes_sync({"safe": "payload"})
             with pytest.raises(SecurityError, match="string"):
+                manager.verify_integrity_sync(payload, enc, hashes)
+
+
+def _build_dict_cycle() -> dict:
+    payload: dict = {}
+    payload["self"] = payload
+    return payload
+
+
+def _build_list_cycle() -> list:
+    payload: list = []
+    payload.append(payload)
+    return payload
+
+
+def _nested_dict_chain(depth: int) -> dict:
+    root: dict = {}
+    current = root
+    for _ in range(depth - 1):
+        child: dict = {}
+        current["child"] = child
+        current = child
+    current["leaf"] = True
+    return root
+
+
+class TestJsonCyclesAndDepth:
+    def test_self_referencing_dict_raises_security_error(self, manager):
+        payload: dict = {}
+        payload["self"] = payload
+        with pytest.raises(SecurityError, match="circular"):
+            manager.encrypt_sync(payload)
+
+    def test_self_referencing_list_raises_security_error(self, manager):
+        payload: list = []
+        payload.append(payload)
+        with pytest.raises(SecurityError, match="circular"):
+            manager.encrypt_sync(payload)
+
+    def test_indirect_cycle_raises_security_error(self, manager):
+        left: dict = {}
+        right = {"back": left}
+        left["fwd"] = right
+        with pytest.raises(SecurityError, match="circular"):
+            manager.encrypt_sync(left)
+
+    def test_shared_subgraph_round_trip_and_verify(self, manager):
+        shared = {"token": "value"}
+        payload = {"first": shared, "second": shared}
+        enc = manager.encrypt_sync(payload)
+        decrypted = manager.decrypt_sync(enc)
+        hashes = manager.generate_hashes_sync(payload)
+        assert manager.verify_integrity_sync(payload, enc, hashes)["valid"] is True
+        assert decrypted == payload
+
+    def test_excessive_depth_raises_security_error_not_recursion(self, manager):
+        deep = _nested_dict_chain(_MAX_CANONICAL_JSON_DEPTH + 1)
+        with pytest.raises(SecurityError, match="nesting depth") as raised:
+            manager.encrypt_sync(deep)
+        assert not isinstance(raised.value, RecursionError)
+
+    def test_bytes_in_payload_raises_security_error(self, manager):
+        with pytest.raises(SecurityError, match="bytes"):
+            manager.encrypt_sync({"raw": b"secret"})
+
+    @pytest.mark.parametrize(
+        "operation",
+        ["encrypt", "generate_hashes", "verify_integrity"],
+    )
+    @pytest.mark.parametrize(
+        "build_payload",
+        [_build_dict_cycle, _build_list_cycle],
+        ids=["dict_cycle", "list_cycle"],
+    )
+    def test_cycles_raise_across_operations(self, manager, operation, build_payload):
+        payload = build_payload()
+        if operation == "encrypt":
+            with pytest.raises(SecurityError, match="circular"):
+                manager.encrypt_sync(payload)
+        elif operation == "generate_hashes":
+            with pytest.raises(SecurityError, match="circular"):
+                manager.generate_hashes_sync(payload)
+        else:
+            enc = manager.encrypt_sync({"ok": True})
+            hashes = manager.generate_hashes_sync({"ok": True})
+            with pytest.raises(SecurityError, match="circular"):
                 manager.verify_integrity_sync(payload, enc, hashes)
 
 
