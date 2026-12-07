@@ -1,6 +1,6 @@
 # Bleu.js
 
-**UW students:** [UW Student Projects: Start Here](https://github.com/HelloblueAI/.github/blob/main/profile/UW-STUDENT-PROJECTS.md). Claim one listed issue. GPU tasks stay closed until access is confirmed.
+**UW students:** [UW Student Projects: Start Here](https://github.com/HelloblueAI/.github/blob/main/profile/UW-STUDENT-PROJECTS.md). Claim one listed issue. UW Bothell has confirmed access to shared NVIDIA GPUs with at least 8 GB of VRAM for the student projects. Access and scheduling will be coordinated with faculty.
 
 **Open-source SDK, CLI, and API contract, with an optional self-hosted app.** [bleujs.org](https://bleujs.org) — *Get your first API call in under two minutes.*
 
