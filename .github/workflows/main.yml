@@ -151,6 +151,10 @@ jobs:
           fi
           echo "ci-requirements.txt: $(wc -l < ci-requirements.txt) lines (cache hit: ${{ steps.ci-reqs-cache.outputs.cache-hit }})"
 
+      # TEMP: prove scanners + gate detect a deliberate vuln (removed in follow-up commit)
+      - name: TEMP inject vulnerable requirement for gate proof
+        run: echo 'urllib3==1.26.5' >> ci-requirements.txt
+
       - name: Run Safety Scan
         id: vuln-check
         run: |
