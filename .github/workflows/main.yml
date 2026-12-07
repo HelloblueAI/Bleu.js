@@ -151,6 +151,9 @@ jobs:
           fi
           echo "ci-requirements.txt: $(wc -l < ci-requirements.txt) lines (cache hit: ${{ steps.ci-reqs-cache.outputs.cache-hit }})"
 
+      - name: Normalize CI requirements for auditors
+        run: python3 .github/scripts/dedupe-requirements-txt.py ci-requirements.txt
+
       - name: Run Safety Scan
         id: vuln-check
         run: |
@@ -178,9 +181,18 @@ jobs:
           fi
 
           TOTAL=$(jq '(.vulnerabilities // []) | length' safety-report.json)
-          CRITICAL=$(jq '[.vulnerabilities[]? | select(.severity == "CRITICAL")] | length' safety-report.json 2>/dev/null || echo "0")
+          IGNORE_FILE=".github/security/safety-ignores.json"
+          if [ ! -f "$IGNORE_FILE" ]; then
+            echo '{"ignores":[]}' > /tmp/safety-ignores.json
+            IGNORE_FILE=/tmp/safety-ignores.json
+          fi
+          ACTIONABLE=$(jq -s '
+            (.[0].vulnerabilities // []) as $vulns |
+            (.[1].ignores // [] | map(.vulnerability_id)) as $ignored |
+            [$vulns[] | select(.vulnerability_id as $id | ($ignored | index($id)) | not)] | length
+          ' safety-report.json "$IGNORE_FILE")
           echo "count=$TOTAL" >> $GITHUB_OUTPUT
-          echo "critical=$CRITICAL" >> $GITHUB_OUTPUT
+          echo "actionable=$ACTIONABLE" >> $GITHUB_OUTPUT
 
       - name: Run Bandit Security Scan
         id: bandit-scan
@@ -220,15 +232,27 @@ jobs:
         id: pip-audit
         run: |
           set +e
-          pip-audit -r ci-requirements.txt --format json --output pip-audit-report.json
+          pip-audit -r ci-requirements.txt -f json -o pip-audit-report.json --progress-spinner off 2> pip-audit-stderr.log
           AUDIT_EXIT=$?
           set -e
 
+          if [ -f pip-audit-report.json ]; then
+            COUNT=$(jq 'if (.vulnerabilities? | type) == "array" then (.vulnerabilities | length) elif (.dependencies? | type) == "array" then ([.dependencies[]?.vulns[]?] | length) else 0 end' pip-audit-report.json)
+          else
+            COUNT=""
+          fi
+
           if [ ! -f pip-audit-report.json ]; then
-            echo "::error::pip-audit did not produce pip-audit-report.json (exit $AUDIT_EXIT)"
+            if grep -qi 'ResolutionImpossible\|Cannot install' pip-audit-stderr.log 2>/dev/null; then
+              echo "::error::pip-audit could not resolve ci-requirements.txt (conflicting pins). See pip-audit-stderr.log."
+              tail -20 pip-audit-stderr.log || true
+            else
+              echo "::error::pip-audit did not produce pip-audit-report.json (exit $AUDIT_EXIT)"
+              tail -20 pip-audit-stderr.log || true
+            fi
             exit 1
           fi
-          COUNT=$(jq 'if (.vulnerabilities? | type) == "array" then (.vulnerabilities | length) elif (.dependencies? | type) == "array" then ([.dependencies[]?.vulns[]?] | length) else 0 end' pip-audit-report.json 2>/dev/null || echo "")
+
           if [ -z "$COUNT" ] || ! echo "$COUNT" | grep -Eq '^[0-9]+$'; then
             echo "::error::pip-audit report could not be parsed (exit $AUDIT_EXIT)"
             exit 1
@@ -237,8 +261,8 @@ jobs:
             echo "::error::pip-audit exited $AUDIT_EXIT but reported zero vulnerabilities (tool error)"
             exit 1
           fi
-          if [ "$AUDIT_EXIT" -ne 0 ]; then
-            echo "pip-audit reported $COUNT vulnerability(ies) (exit $AUDIT_EXIT)"
+          if [ "$COUNT" -gt 0 ]; then
+            echo "pip-audit reported $COUNT vulnerability(ies) (exit $AUDIT_EXIT); report saved to pip-audit-report.json"
           fi
           echo "pip_audit_count=$COUNT" >> $GITHUB_OUTPUT
 
@@ -246,14 +270,15 @@ jobs:
         id: security-check
         if: always()
         run: |
-          SAFETY_CRITICAL="${{ steps.vuln-check.outputs.critical || '0' }}"
           SAFETY_TOTAL="${{ steps.vuln-check.outputs.count || '0' }}"
+          SAFETY_ACTIONABLE="${{ steps.vuln-check.outputs.actionable || '0' }}"
           PIP_AUDIT_COUNT="${{ steps.pip-audit.outputs.pip_audit_count || '0' }}"
           echo "status=passed" >> $GITHUB_OUTPUT
-          echo "vulnerabilities=Safety:$SAFETY_TOTAL (critical:$SAFETY_CRITICAL) | pip-audit:$PIP_AUDIT_COUNT" >> $GITHUB_OUTPUT
-          if [ "$SAFETY_CRITICAL" != "0" ] || [ "$PIP_AUDIT_COUNT" != "0" ]; then
+          echo "vulnerabilities=Safety:${SAFETY_TOTAL} (actionable:${SAFETY_ACTIONABLE}) | pip-audit:${PIP_AUDIT_COUNT}" >> $GITHUB_OUTPUT
+          # Policy: fail on any pip-audit vulnerability or Safety finding not listed in .github/security/safety-ignores.json
+          if [ "$SAFETY_ACTIONABLE" != "0" ] || [ "$PIP_AUDIT_COUNT" != "0" ]; then
             echo "status=failed" >> $GITHUB_OUTPUT
-            echo "::error::Security: $SAFETY_CRITICAL critical (Safety), $PIP_AUDIT_COUNT vulns (pip-audit). Fix deps or triage in Security tab."
+            echo "::error::Security gate: ${SAFETY_ACTIONABLE} actionable Safety finding(s), ${PIP_AUDIT_COUNT} pip-audit vulnerability(ies). Fix deps, bump, or add a reviewed ignore in .github/security/safety-ignores.json."
             exit 1
           fi
 

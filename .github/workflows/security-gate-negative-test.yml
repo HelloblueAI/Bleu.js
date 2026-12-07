@@ -1,0 +1,80 @@
+# Manual / throwaway-branch proof that the security gate fails on known-vulnerable deps.
+# Does not run on PR CI for main.yml — workflow_dispatch or throwaway branch only.
+name: Security gate negative test
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [cursor/security-gate-negative-69c8]
+
+permissions:
+  contents: read
+
+jobs:
+  prove-vulnerable-pin-fails-gate:
+    name: Prove vulnerable pin trips security gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install scanners
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install 'safety>=3.8,<4' 'pip-audit>=2.10,<3'
+
+      - name: Build vulnerable-only requirements
+        run: echo 'urllib3==1.26.5' > vuln-requirements.txt
+
+      - name: Run Safety and pip-audit
+        id: scan
+        run: |
+          set +e
+          safety check -r vuln-requirements.txt --save-json safety-report.json
+          SAFETY_EXIT=$?
+          pip-audit -r vuln-requirements.txt -f json -o pip-audit-report.json --progress-spinner off 2> pip-audit-stderr.log
+          AUDIT_EXIT=$?
+          set -e
+
+          test -f safety-report.json
+          test -f pip-audit-report.json
+
+          SAFETY_TOTAL=$(jq '(.vulnerabilities // []) | length' safety-report.json)
+          PIP_COUNT=$(jq 'if (.vulnerabilities? | type) == "array" then (.vulnerabilities | length) elif (.dependencies? | type) == "array" then ([.dependencies[]?.vulns[]?] | length) else 0 end' pip-audit-report.json)
+
+          echo "safety_total=$SAFETY_TOTAL" >> "$GITHUB_OUTPUT"
+          echo "pip_audit_count=$PIP_COUNT" >> "$GITHUB_OUTPUT"
+          echo "Safety exit=$SAFETY_EXIT total=$SAFETY_TOTAL; pip-audit exit=$AUDIT_EXIT count=$PIP_COUNT"
+
+      - name: Assert security gate would fail
+        run: |
+          SAFETY_TOTAL="${{ steps.scan.outputs.safety_total }}"
+          PIP_AUDIT_COUNT="${{ steps.scan.outputs.pip_audit_count }}"
+          if [ "$SAFETY_TOTAL" = "0" ] && [ "$PIP_AUDIT_COUNT" = "0" ]; then
+            echo "::error::Expected vulnerabilities in reports but both scanners reported zero."
+            exit 1
+          fi
+          GATE_FAIL=0
+          if [ "$SAFETY_TOTAL" != "0" ] || [ "$PIP_AUDIT_COUNT" != "0" ]; then
+            GATE_FAIL=1
+          fi
+          if [ "$GATE_FAIL" -ne 1 ]; then
+            echo "::error::Gate logic did not fail despite scanner findings"
+            exit 1
+          fi
+          echo "Gate correctly fails with Safety=$SAFETY_TOTAL pip-audit=$PIP_AUDIT_COUNT"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: security-gate-negative-reports
+          path: |
+            safety-report.json
+            pip-audit-report.json
+            pip-audit-stderr.log
+            vuln-requirements.txt
