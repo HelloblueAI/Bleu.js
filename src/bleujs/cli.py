@@ -15,13 +15,18 @@ import logging
 import os
 import sys
 from pathlib import Path
-from typing import Optional, TextIO
+from typing import NoReturn, Optional, TextIO
 
 try:
     import click
 except ImportError:
     click = None
 
+AuthenticationError = None
+BleuAPIClient = None
+BleuAPIError = None
+NetworkError = None
+RateLimitError = None
 try:
     from .api_client import (
         AuthenticationError,
@@ -37,7 +42,6 @@ try:
         DEFAULT_MODEL_GENERATE,
     )
 except ImportError:
-    BleuAPIClient = None
     DEFAULT_BASE_URL = "https://api.bleujs.org"  # pragma: no cover
     DEFAULT_MODEL_CHAT = "bleu-chat-v1"
     DEFAULT_MODEL_EMBED = "bleu-embed-v1"
@@ -666,6 +670,26 @@ def models_list(output_json: bool):
         sys.exit(1)
 
 
+def _exit_missing_optional(extra: str) -> NoReturn:
+    """Exit with a short install hint. Does not print a traceback."""
+    click.echo(
+        status_text(
+            "error",
+            f'Optional dependency is not installed. Install with: pip install "bleu-js[{extra}]"',
+            err=True,
+        ),
+        err=True,
+    )
+    sys.exit(1)
+
+
+def _optional_extra_for_import_error(exc: BaseException) -> str:
+    missing = f"{getattr(exc, 'name', '')} {exc}"
+    if "qiskit_ibm" in missing or "qiskit-ibm" in missing:
+        return "ibm"
+    return "quantum"
+
+
 # Quantum commands (require bleu-js[quantum])
 @cli.group()
 def quantum():
@@ -718,40 +742,18 @@ def quantum_teleport(
       bleu quantum teleport --draw
     """
     try:
-        from .teleportation import build_teleportation_circuit
-    except ImportError as e:
-        click.echo(
-            status_text(
-                "error",
-                (
-                    "Quantum support not installed. "
-                    "Install with: pip install 'bleu-js[quantum]'"
-                ),
-                err=True,
-            ),
-            err=True,
+        from .teleportation import (
+            build_teleportation_circuit,
+            run_teleportation_simulator,
         )
-        click.echo(f"   {e}", err=True)
-        sys.exit(1)
+    except ImportError as exc:
+        _exit_missing_optional(_optional_extra_for_import_error(exc))
 
     if use_ibm:
         try:
-            from .ibm_runtime import run_teleportation_on_ibm
-        except ImportError as e:
-            click.echo(
-                status_text(
-                    "error",
-                    (
-                        "IBM Runtime not installed. "
-                        "Install with: pip install 'bleu-js[ibm]'"
-                    ),
-                    err=True,
-                ),
-                err=True,
-            )
-            click.echo(f"   {e}", err=True)
-            sys.exit(1)
-        from .ibm_runtime import ibm_token_from_env
+            from .ibm_runtime import ibm_token_from_env, run_teleportation_on_ibm
+        except ImportError as exc:
+            _exit_missing_optional(_optional_extra_for_import_error(exc))
 
         if not ibm_token_from_env():
             click.echo(
@@ -768,48 +770,38 @@ def quantum_teleport(
             sys.exit(1)
         try:
             out = run_teleportation_on_ibm(theta=theta, shots=shots)
-            if output_json:
-                click.echo(
-                    json.dumps(
-                        {
-                            "backend": out["backend"],
-                            "job_id": out["job_id"],
-                            "counts": out.get("counts"),
-                            "outcome": out.get("outcome"),
-                        },
-                        indent=2,
-                    )
-                )
-            else:
-                click.echo(status_text("ok", f"Backend: {out['backend']}"))
-                click.echo(f"   Job ID: {out['job_id']}")
-                if out.get("counts"):
-                    click.echo(f"   Counts: {out['counts']}")
+        except ImportError as exc:
+            _exit_missing_optional(_optional_extra_for_import_error(exc))
         except Exception as e:
             click.echo(status_text("error", f"IBM run failed: {e}", err=True), err=True)
             sys.exit(1)
+        if output_json:
+            click.echo(
+                json.dumps(
+                    {
+                        "backend": out["backend"],
+                        "job_id": out["job_id"],
+                        "counts": out.get("counts"),
+                        "outcome": out.get("outcome"),
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            click.echo(status_text("ok", f"Backend: {out['backend']}"))
+            click.echo(f"   Job ID: {out['job_id']}")
+            if out.get("counts"):
+                click.echo(f"   Counts: {out['counts']}")
         return
 
-    # Simulator
+    # Simulator. qiskit and qiskit-aer are imported inside these calls.
     try:
-        from .teleportation import run_teleportation_simulator
-    except ImportError:
-        click.echo(
-            status_text(
-                "error",
-                (
-                    "Simulator requires qiskit-aer. "
-                    "Install with: pip install 'bleu-js[quantum]'"
-                ),
-                err=True,
-            ),
-            err=True,
-        )
-        sys.exit(1)
-    qc = build_teleportation_circuit(theta=theta)
-    if draw:
-        click.echo(qc.draw())
-    out = run_teleportation_simulator(theta=theta, shots=shots)
+        qc = build_teleportation_circuit(theta=theta)
+        if draw:
+            click.echo(qc.draw())
+        out = run_teleportation_simulator(theta=theta, shots=shots)
+    except ImportError as exc:
+        _exit_missing_optional(_optional_extra_for_import_error(exc))
     if output_json:
         click.echo(
             json.dumps(
@@ -866,32 +858,114 @@ def version():
     click.echo(f"Visit {DEFAULT_BASE_URL} for more information")
 
 
+def public_base_url() -> str:
+    """Base URL for the hosted API, from the environment or CLI config."""
+    config = get_config()
+    return os.getenv("BLEUJS_BASE_URL") or config.get("base_url") or DEFAULT_BASE_URL
+
+
+def fetch_public_health(base_url: str) -> dict:
+    """GET the public /health route. This route does not check an API key."""
+    import httpx
+
+    url = base_url.rstrip("/") + "/health"
+    try:
+        response = httpx.get(url, timeout=httpx.Timeout(30.0, connect=5.0))
+    except httpx.HTTPError as exc:
+        raise NetworkError(f"Network error: {exc}") from exc
+    if response.status_code >= 400:
+        raise BleuAPIError(
+            f"Health check returned HTTP {response.status_code}",
+            status_code=response.status_code,
+        )
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise BleuAPIError("Health check did not return JSON") from exc
+    if not isinstance(payload, dict):
+        return {"status": payload}
+    return payload
+
+
+def _echo_public_health(base_url: str, result: dict) -> None:
+    click.echo(status_text("ok", "Public API health check passed"))
+    click.echo(f"   Base URL: {base_url}")
+    status = result.get("status")
+    if status is None:
+        status = result.get("ok")
+    if status is not None:
+        click.echo(f"   Status: {status}")
+
+
 # Health check command
 @cli.command()
 def health():
-    """Check API health and connection."""
-    try:
-        client = get_client()
-        health_method = getattr(client, "health", None)
-        if callable(health_method):
-            try:
-                result = client.health()
-                click.echo(status_text("ok", "API connection healthy"))
-                click.echo(f"   Base URL: {client.base_url}")
-                if isinstance(result, dict) and result:
-                    status = result.get("status") or result.get("ok")
-                    if status is not None:
-                        click.echo(f"   Status: {status}")
-                return
-            except Exception:
-                pass
-        client.list_models()
-        click.echo(status_text("ok", "API connection healthy"))
-        click.echo(f"   Base URL: {client.base_url}")
-    except Exception as e:
-        click.echo(status_text("error", "API connection failed"))
-        click.echo(f"   {format_error(e, err=False)}")
+    """Check the public API health endpoint.
+
+    GET /health does not require an API key and does not validate one.
+    When a key is configured, this command also calls an authenticated
+    route and reports whether that key was accepted or rejected.
+    """
+    if BleuAPIError is None or NetworkError is None:
+        click.echo(
+            status_text(
+                "error",
+                "API client not available. Install with: pip install bleu-js",
+                err=True,
+            ),
+            err=True,
+        )
         sys.exit(1)
+
+    base_url = public_base_url()
+    try:
+        result = fetch_public_health(base_url)
+    except Exception as exc:
+        click.echo(
+            status_text("error", "Public API health check failed", err=True),
+            err=True,
+        )
+        click.echo(f"   {format_error(exc, err=True)}", err=True)
+        sys.exit(1)
+
+    _echo_public_health(base_url, result)
+
+    api_key = get_api_key()
+    if not api_key:
+        click.echo("   API key: not set (public /health does not validate a key)")
+        return
+
+    client = None
+    try:
+        client = BleuAPIClient(api_key=api_key, base_url=base_url)
+        client.list_models()
+    except AuthenticationError as exc:
+        click.echo(
+            status_text(
+                "error",
+                "API key was rejected. Public /health does not check keys.",
+                err=True,
+            ),
+            err=True,
+        )
+        click.echo(f"   {format_error(exc, err=True)}", err=True)
+        sys.exit(1)
+    except Exception as exc:
+        click.echo(
+            status_text(
+                "error",
+                "API key could not be validated. Public /health does not check keys.",
+                err=True,
+            ),
+            err=True,
+        )
+        click.echo(f"   {format_error(exc, err=True)}", err=True)
+        sys.exit(1)
+    finally:
+        if client is not None:
+            client.close()
+
+    click.echo("   API key: accepted")
 
 
 # Main entry point
