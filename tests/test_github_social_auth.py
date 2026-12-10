@@ -746,6 +746,111 @@ async def test_colliding_emails_are_not_merged(db, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_padded_email_collision_does_not_use_only_the_unpadded_row(
+    db, monkeypatch
+):
+    """A padded address left beside the canonical one is not signed into alone."""
+    password = "test-password-1"
+    service = AuthService(db)
+    db.add_all(
+        [
+            User(
+                email=" public@example.com ",
+                hashed_password=service.get_password_hash(password),
+                is_active=True,
+            ),
+            User(
+                email="public@example.com",
+                hashed_password=service.get_password_hash("other-password"),
+                is_active=True,
+            ),
+            User(
+                email="\tpublic@example.com\n",
+                hashed_password=service.get_password_hash(password),
+                is_active=True,
+            ),
+        ]
+    )
+    db.commit()
+
+    assert await service.authenticate_user("public@example.com", password, db) is None
+    assert (
+        await service.authenticate_user("  PUBLIC@example.com  ", password, db) is None
+    )
+    _install_github(
+        monkeypatch,
+        {
+            _GITHUB_USER_URL: (
+                200,
+                _profile(
+                    "Public@Example.com",
+                    github_id=778,
+                    login="padded",
+                    name="Padded",
+                ),
+            )
+        },
+    )
+    with pytest.raises(HTTPException) as exc:
+        await service.social_auth("github", _TOKEN, db)
+
+    assert exc.value.status_code == 409
+    assert exc.value.detail == "Email matches more than one account"
+    rows = db.query(User).all()
+    assert len(rows) == 3
+    assert {row.github_id for row in rows} == {None}
+
+
+@pytest.mark.asyncio
+async def test_legacy_padded_email_matches_login_and_github(db, monkeypatch):
+    """One padded legacy address matches the normalized login and GitHub email."""
+    password = "test-password-1"
+    service = AuthService(db)
+    existing = User(
+        email="  Public@Example.com  ",
+        hashed_password=service.get_password_hash(password),
+        is_active=True,
+    )
+    db.add(existing)
+    db.commit()
+    db.refresh(existing)
+
+    signed_in = await service.authenticate_user("public@example.com", password, db)
+    assert signed_in is not None
+    assert signed_in.id == existing.id
+    assert signed_in.email == "  Public@Example.com  "
+
+    with pytest.raises(HTTPException) as duplicate:
+        await service.create_user(
+            UserCreate(email="PUBLIC@example.com", password=password),
+            db,
+        )
+    assert duplicate.value.status_code == 400
+
+    _install_github(
+        monkeypatch,
+        {
+            _GITHUB_USER_URL: (
+                200,
+                _profile(
+                    "Public@Example.com",
+                    github_id=779,
+                    login="padded-one",
+                    name="Padded One",
+                ),
+            )
+        },
+    )
+    linked = await service.social_auth("github", _TOKEN, db)
+
+    assert linked.id == existing.id
+    assert db.query(User).count() == 1
+    saved = db.query(User).one()
+    assert saved.email == "  Public@Example.com  "
+    assert saved.github_id == "779"
+
+
+@pytest.mark.asyncio
 async def test_verify_email_persists_across_a_fresh_session(db):
     """verify_email writes is_verified, and a new session still sees it."""
     service = AuthService(db)

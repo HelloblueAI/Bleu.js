@@ -10,8 +10,10 @@ import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from passlib.context import CryptContext
-from sqlalchemy import func
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.functions import FunctionElement
+from sqlalchemy.types import String as SqlString
 
 from src.config.settings import settings
 from src.database import get_db
@@ -120,6 +122,42 @@ def normalize_email(email: str) -> str:
     return email.strip().lower()
 
 
+class NormalizedEmail(FunctionElement):
+    """SQL form of ``normalize_email`` for SQLite and PostgreSQL.
+
+    ``str.strip`` removes edge whitespace, then ``str.lower`` folds case.
+    ``lower(email)`` alone would miss a padded row, so a collision the
+    migration refused to merge (``public@example.com`` and
+    `` public@example.com ``) would sign in as only the unpadded account.
+    """
+
+    type = SqlString()
+    inherit_cache = True
+
+
+# ASCII whitespace str.strip() removes. char() keeps the SQLite expression
+# free of raw control characters. PostgreSQL btrim takes the same set.
+_SQLITE_EDGE_WHITESPACE = "char(32)||char(9)||char(10)||char(13)||char(11)||char(12)"
+
+
+@compiles(NormalizedEmail)
+def _compile_normalized_email(element, compiler, **kw):
+    email = compiler.process(element.clauses, **kw)
+    return f"lower(trim({email}))"
+
+
+@compiles(NormalizedEmail, "sqlite")
+def _compile_normalized_email_sqlite(element, compiler, **kw):
+    email = compiler.process(element.clauses, **kw)
+    return f"lower(trim({email}, {_SQLITE_EDGE_WHITESPACE}))"
+
+
+@compiles(NormalizedEmail, "postgresql")
+def _compile_normalized_email_postgresql(element, compiler, **kw):
+    email = compiler.process(element.clauses, **kw)
+    return f"lower(btrim({email}, E' \\t\\n\\r\\v\\f'))"
+
+
 def github_account_id(raw: object) -> str | None:
     """GitHub's numeric account id as a decimal string.
 
@@ -139,15 +177,18 @@ def github_account_id(raw: object) -> str | None:
 def matching_users_by_email(db: Session, email: str) -> list[User]:
     """Case-insensitive email match. Does not merge colliding rows.
 
-    ``func.lower`` matches a legacy mixed-case address. When two stored
-    addresses normalize to the same value, both rows are returned and the
-    caller must not pick one or combine them. The data migration leaves those
-    groups unchanged for the same reason.
+    The comparison strips edge whitespace and lowercases, same as
+    ``normalize_email`` and the data migration. A legacy mixed-case or
+    space-padded address still matches. When two stored addresses normalize
+    to the same value, both rows are returned and the caller must not pick
+    one or combine them. The migration leaves those groups unchanged.
     """
     normalized = normalize_email(email)
+    if not normalized:
+        return []
     return (
         db.query(User)
-        .filter(func.lower(User.email) == normalized)
+        .filter(NormalizedEmail(User.email) == normalized)
         .order_by(User.id)
         .all()
     )

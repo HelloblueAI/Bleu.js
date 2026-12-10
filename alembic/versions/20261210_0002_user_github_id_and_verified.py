@@ -13,9 +13,11 @@ whose stripped, lowercased addresses are equal, for example
 are. They are not merged, and one of them is not deleted to make the unique
 constraint accept a lowercase rewrite.
 
-Sign-in uses a case-insensitive comparison, so a single mixed-case row still
-matches. When a collision group was left in place, more than one row matches
-and the caller refuses to pick or combine them.
+Sign-in strips edge whitespace and lowercases, using the same key as this
+grouping, so a single mixed-case or padded row still matches. When a
+collision group was left in place, more than one row matches and the caller
+refuses to pick or combine them. A padded row is not ignored in favor of the
+unpadded one.
 
 Downgrade drops ``github_id`` and ``is_verified``. It does not restore the
 original email casing.
