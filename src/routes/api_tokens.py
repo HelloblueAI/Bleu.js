@@ -47,10 +47,14 @@ async def create_token(
 
 @router.get("/tokens", response_model=List[APITokenResponse])
 async def get_tokens(
-    ctx: AuthContext = Depends(get_auth_context_dep),
+    ctx: AuthContext = Depends(require_jwt_session("Listing API tokens")),
     token_service: APITokenService = Depends(get_token_service),
 ) -> List[APITokenResponse]:
-    """Get all API tokens for the current user."""
+    """Get all API tokens for the current user.
+
+    An API token cannot call this route. Listing credential metadata requires
+    a login session, the same rule as creating or rotating a token.
+    """
     return await token_service.get_user_tokens(ctx.user)
 
 

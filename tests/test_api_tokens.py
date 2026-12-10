@@ -361,3 +361,32 @@ async def test_token_expiration(services: dict, test_user: User, monkeypatch):
             test_user, APITokenCreate(name="Too long", expires_in_days=11)
         )
     assert exc_info.value.status_code == 400
+
+
+def test_expires_in_days_schema_rejects_coercion():
+    """JSON bools, numeric strings, and floats are not coerced into a lifetime."""
+    for value in (True, "7", 1.5, "abc"):
+        with pytest.raises(HTTPException) as exc_info:
+            APITokenCreate(name="coerced", expires_in_days=value)
+        assert exc_info.value.status_code == 400
+        assert exc_info.value.detail == "expires_in_days must be a positive integer"
+    assert APITokenCreate(name="default").expires_in_days is None
+    assert APITokenCreate(name="null", expires_in_days=None).expires_in_days is None
+    assert APITokenCreate(name="week", expires_in_days=7).expires_in_days == 7
+
+
+def test_create_token_rejects_coerced_expires_in_days(
+    client: TestClient, db: Session, auth_headers: dict, test_user: User
+):
+    """Invalid lifetimes are HTTP 400 and do not insert a token row."""
+    before = db.query(APIToken).filter(APIToken.user_id == test_user.id).count()
+    for payload in (
+        {"name": "bool", "expires_in_days": True},
+        {"name": "numeric-str", "expires_in_days": "7"},
+        {"name": "float", "expires_in_days": 1.5},
+        {"name": "text", "expires_in_days": "abc"},
+    ):
+        response = client.post("/api/v1/tokens", json=payload, headers=auth_headers)
+        assert response.status_code == 400, response.text
+        assert response.json()["detail"] == "expires_in_days must be a positive integer"
+    assert db.query(APIToken).filter(APIToken.user_id == test_user.id).count() == before

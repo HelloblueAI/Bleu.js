@@ -98,7 +98,11 @@ def get_current_user(
     token: str = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
 ) -> User:
-    """Get the current user from the token."""
+    """Get the current user from the token.
+
+    An identified account with ``is_active`` false is 401 ``Inactive user``,
+    matching ``AuthMiddleware`` and the login path.
+    """
     settings = get_settings()
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -121,6 +125,12 @@ def get_current_user(
     user = user_service.get_user(user_id)
     if user is None:
         raise credentials_exception
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Inactive user",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     return user
 
 

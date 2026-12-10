@@ -788,8 +788,8 @@ def require_jwt_session(action: str):
 
     The CLI and SDK send API tokens to inference routes such as ``/models``
     and ``/chat``. Those routes keep using ``get_current_user_dep``. Token
-    management that mints or replaces a credential uses this dependency so
-    an API token cannot create another token.
+    management that lists, mints, or replaces a credential uses this
+    dependency so an API token cannot manage credentials.
     """
 
     async def _require_jwt(
