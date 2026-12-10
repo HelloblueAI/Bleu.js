@@ -7,7 +7,9 @@ by patching sys.argv during invoke so the runner doesn't see them.
 """
 
 import io
+import json
 import os
+import stat
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -68,6 +70,31 @@ def no_api_key(monkeypatch):
     # Also clear config so get_api_key() returns None
     with patch("bleujs.cli.get_config", return_value={}):
         yield
+
+
+def _cli_text(result) -> str:
+    """Join CLI stdout and stderr so assertions see every stream."""
+    chunks = [result.output or ""]
+    for name in ("stdout", "stderr"):
+        value = getattr(result, name, None) or ""
+        if value and value not in chunks:
+            chunks.append(value)
+    return "\n".join(chunks)
+
+
+@pytest.fixture
+def isolated_config(tmp_path, monkeypatch):
+    """Point CLI config paths at a temporary home directory."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    config_dir = home / ".bleujs"
+    config_file = config_dir / "config.json"
+    monkeypatch.setattr(cli_module, "CONFIG_DIR", config_dir)
+    monkeypatch.setattr(cli_module, "CONFIG_FILE", config_file)
+    monkeypatch.delenv("BLEUJS_API_KEY", raising=False)
+    return home, config_dir, config_file
 
 
 class TestCLIVersion:
@@ -149,6 +176,114 @@ class TestCLIConfig:
         assert "show" in result.output
         assert "get" in result.output
         assert "set" in result.output
+
+
+_OWNER_ONLY_KEY = "bleujs_sk_supersecretvalue1234"
+
+
+@pytest.mark.skipif(not CLICK_AVAILABLE, reason="click not installed")
+@pytest.mark.skipif(
+    os.name != "posix",
+    reason="POSIX file modes are not available on Windows",
+)
+class TestCLIConfigPermissions:
+    """Config writes are owner-only and never echo the API key."""
+
+    def test_new_config_is_owner_only_despite_umask(self, runner, isolated_config):
+        """A new file is 0600 and the directory is 0700 even with umask 0777."""
+        _home, config_dir, config_file = isolated_config
+        previous = os.umask(0o777)
+        try:
+            result = _invoke_isolated(
+                runner, cli, ["config", "set", "api-key", _OWNER_ONLY_KEY]
+            )
+        finally:
+            os.umask(previous)
+
+        text = _cli_text(result)
+        assert result.exit_code == 0, text
+        assert _OWNER_ONLY_KEY not in text
+        assert stat.S_IMODE(config_dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE(config_file.stat().st_mode) == 0o600
+        loaded = json.loads(config_file.read_text(encoding="utf-8"))
+        assert loaded["api_key"] == _OWNER_ONLY_KEY
+
+    def test_existing_world_readable_config_tightened_on_set(
+        self, runner, isolated_config
+    ):
+        """config set chmods a 0644 file to 0600 and its directory to 0700."""
+        _home, config_dir, config_file = isolated_config
+        config_dir.mkdir()
+        os.chmod(config_dir, 0o755)
+        old_key = "bleujs_sk_oldsecretvalue9999"
+        config_file.write_text(
+            json.dumps(
+                {"api_key": old_key, "base_url": "https://example.test"},
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        os.chmod(config_file, 0o644)
+        assert stat.S_IMODE(config_file.stat().st_mode) == 0o644
+        assert stat.S_IMODE(config_dir.stat().st_mode) == 0o755
+
+        result = _invoke_isolated(
+            runner, cli, ["config", "set", "api-key", _OWNER_ONLY_KEY]
+        )
+        text = _cli_text(result)
+        assert result.exit_code == 0, text
+        assert _OWNER_ONLY_KEY not in text
+        assert old_key not in text
+        assert stat.S_IMODE(config_file.stat().st_mode) == 0o600
+        assert stat.S_IMODE(config_dir.stat().st_mode) == 0o700
+        loaded = json.loads(config_file.read_text(encoding="utf-8"))
+        assert loaded["api_key"] == _OWNER_ONLY_KEY
+        assert loaded["base_url"] == "https://example.test"
+
+    def test_config_set_round_trip_hides_key(self, runner, isolated_config):
+        """config get and key loading return the saved key, and the CLI masks it."""
+        _home, _config_dir, config_file = isolated_config
+        set_result = _invoke_isolated(
+            runner, cli, ["config", "set", "api-key", _OWNER_ONLY_KEY]
+        )
+        set_text = _cli_text(set_result)
+        assert set_result.exit_code == 0, set_text
+        assert _OWNER_ONLY_KEY not in set_text
+
+        get_result = _invoke_isolated(runner, cli, ["config", "get", "api-key"])
+        get_text = _cli_text(get_result)
+        assert get_result.exit_code == 0, get_text
+        assert _OWNER_ONLY_KEY not in get_text
+        assert get_result.output.strip() == (
+            f"{_OWNER_ONLY_KEY[:8]}...{_OWNER_ONLY_KEY[-4:]}"
+        )
+        assert cli_module.get_api_key() == _OWNER_ONLY_KEY
+        assert cli_module.get_config()["api_key"] == _OWNER_ONLY_KEY
+        assert (
+            json.loads(config_file.read_text(encoding="utf-8"))["api_key"]
+            == _OWNER_ONLY_KEY
+        )
+
+    def test_reading_loose_config_warns_without_printing_key(
+        self, runner, isolated_config
+    ):
+        """A group/world-readable key warns, still loads, and is not chmod'd on read."""
+        _home, config_dir, config_file = isolated_config
+        config_dir.mkdir()
+        os.chmod(config_dir, 0o755)
+        config_file.write_text(
+            json.dumps({"api_key": _OWNER_ONLY_KEY}),
+            encoding="utf-8",
+        )
+        os.chmod(config_file, 0o644)
+
+        result = _invoke_isolated(runner, cli, ["config", "get", "api-key"])
+        text = _cli_text(result)
+        assert result.exit_code == 0, text
+        assert _OWNER_ONLY_KEY not in text
+        assert "readable by group or others" in text
+        assert stat.S_IMODE(config_file.stat().st_mode) == 0o644
+        assert cli_module.get_api_key() == _OWNER_ONLY_KEY
 
 
 @pytest.mark.skipif(not CLICK_AVAILABLE, reason="click not installed")
