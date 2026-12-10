@@ -13,12 +13,50 @@ from sqlalchemy.orm import Session
 
 from src.config.settings import settings
 from src.database import get_db
-from src.models.subscription import Subscription, SubscriptionPlan
+from src.models.subscription import PlanType, Subscription, SubscriptionPlan
 from src.models.user import User
 from src.schemas.user import UserCreate, UserResponse
 from src.utils.base_classes import BaseService
 
 logger = logging.getLogger(__name__)
+
+_DEFAULT_TRIAL_DAYS = 30
+_PLAN_ALIASES = {
+    "core": PlanType.COR_E.value,
+    "cor-e": PlanType.COR_E.value,
+    "cor_e": PlanType.COR_E.value,
+    "enterprise": PlanType.ENTERPRISE.value,
+}
+
+
+def normalize_plan_type(value: str | None) -> str:
+    """Map a registration plan name onto a stored plan_type."""
+    raw = (value or PlanType.COR_E.value).strip().lower()
+    return _PLAN_ALIASES.get(raw, raw)
+
+
+def ensure_default_plans(db: Session) -> None:
+    """Insert the local COR-E and Enterprise plans when the table is empty of them."""
+    defaults = (
+        ("COR-E", PlanType.COR_E.value, 0, 100000),
+        ("Enterprise", PlanType.ENTERPRISE.value, 0, 100000),
+    )
+    existing = {row[0] for row in db.query(SubscriptionPlan.plan_type).all()}
+    created = False
+    for name, plan_type, price, api_calls_limit in defaults:
+        if plan_type in existing:
+            continue
+        db.add(
+            SubscriptionPlan(
+                name=name,
+                plan_type=plan_type,
+                price=price,
+                api_calls_limit=api_calls_limit,
+            )
+        )
+        created = True
+    if created:
+        db.flush()
 
 # Security configuration from settings
 SECRET_KEY = settings.JWT_SECRET_KEY
@@ -26,7 +64,9 @@ ALGORITHM = settings.JWT_ALGORITHM
 ACCESS_TOKEN_EXPIRE_MINUTES = settings.JWT_ACCESS_TOKEN_EXPIRE_MINUTES
 REFRESH_SECRET_KEY = settings.JWT_SECRET_KEY  # Using same secret key for refresh tokens
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+# pbkdf2_sha256 is built into passlib. The [server] extra does not install
+# bcrypt, and passlib's bcrypt backend is what made registration fail.
+pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
 
 
@@ -114,8 +154,7 @@ class AuthService(BaseService):
         return UserResponse.model_validate(user.to_response_dict())
 
     async def create_user(self, user: UserCreate, db: Session) -> UserResponse:
-        """Create a new user with subscription."""
-        # Check if user exists
+        """Create a new user with a subscription on a seeded local plan."""
         db_user = db.query(User).filter(User.email == user.email).first()
         if db_user:
             raise HTTPException(
@@ -123,10 +162,11 @@ class AuthService(BaseService):
                 detail="Email already registered",
             )
 
-        # Get the selected plan
+        plan_type = normalize_plan_type(user.plan_type)
+        ensure_default_plans(db)
         plan = (
             db.query(SubscriptionPlan)
-            .filter(SubscriptionPlan.plan_type == user.plan_type)
+            .filter(SubscriptionPlan.plan_type == plan_type)
             .first()
         )
         if not plan:
@@ -134,33 +174,32 @@ class AuthService(BaseService):
                 status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid plan type"
             )
 
-        # Create user
         hashed_password = self.get_password_hash(user.password)
-        trial_end_date = datetime.now(timezone.utc) + timedelta(days=plan.trial_days)
-
+        now = datetime.now(timezone.utc)
+        trial_end = now + timedelta(days=_DEFAULT_TRIAL_DAYS)
         db_user = User(
             email=user.email,
+            username=user.username,
             hashed_password=hashed_password,
             full_name=user.full_name,
-            trial_end_date=trial_end_date,
+            is_active=user.is_active,
+            is_superuser=user.is_superuser,
+            is_admin=user.is_admin,
         )
         db.add(db_user)
-        db.commit()
-        db.refresh(db_user)
+        db.flush()
 
-        # Create subscription
         subscription = Subscription(
             user_id=db_user.id,
             plan_id=plan.id,
-            plan_type=user.plan_type,
             status="active",
-            current_period_start=datetime.now(timezone.utc),
-            current_period_end=trial_end_date,
+            start_date=now,
+            end_date=trial_end,
         )
         db.add(subscription)
         db.commit()
+        db.refresh(db_user)
 
-        # Send verification email
         await self.send_verification_email(user.email)
 
         return UserResponse.model_validate(db_user.to_response_dict())
@@ -247,7 +286,14 @@ class AuthService(BaseService):
             return {"email": user_data["email"], "name": user_data["name"]}
 
     async def send_verification_email(self, email: str):
-        """Send email verification link to user."""
+        """Send email verification link to user.
+
+        Registration still succeeds when SMTP is not configured. The example
+        environment leaves SMTP credentials unset.
+        """
+        if not (settings.SMTP_USERNAME or "").strip():
+            logger.info("SMTP is not configured; skipping verification email")
+            return False
         try:
             # Create verification token
             token = self.create_access_token(
@@ -303,5 +349,15 @@ class AuthService(BaseService):
         return {"status": "authenticated", "service": "auth"}
 
 
-def get_current_user_dep(db: Session = Depends(get_db)):
-    return AuthService(db).get_current_user
+async def get_current_user_dep(
+    token: str = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+) -> UserResponse:
+    """Resolve the bearer token to a user.
+
+    Use ``Depends(get_current_user_dep)`` and do not call this function.
+    Calling it used to return the unbound method, so routes saw a function
+    and crashed with ``'function' object has no attribute 'id'``.
+    A missing or invalid token is HTTP 401.
+    """
+    return await AuthService(db).get_current_user(token)

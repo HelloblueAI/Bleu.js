@@ -36,9 +36,14 @@ class UserBase(CompatBaseModel):
 
 
 class UserCreate(UserBase):
-    """User creation schema."""
+    """User creation schema.
+
+    ``plan_type`` is optional. Omitted values use the local COR-E plan
+    (``cor-e``). ``enterprise`` selects the other seeded plan.
+    """
 
     password: str
+    plan_type: str | None = None
 
 
 class UserUpdate(CompatBaseModel):
