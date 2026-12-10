@@ -225,7 +225,9 @@ def _healthy_response():
 class TestCLIHealth:
     """Public /health does not need a key, and a key is checked separately."""
 
-    def test_health_without_key_uses_public_route(self, runner, no_api_key, monkeypatch):
+    def test_health_without_key_uses_public_route(
+        self, runner, no_api_key, monkeypatch
+    ):
         """No key: public health succeeds and the output does not accept a key."""
         monkeypatch.delenv("BLEUJS_BASE_URL", raising=False)
         with (
