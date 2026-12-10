@@ -1,6 +1,7 @@
 import logging
+import secrets
 import smtplib
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from email.mime.text import MIMEText
 from typing import Any
 
@@ -57,6 +58,38 @@ def ensure_default_plans(db: Session) -> None:
         created = True
     if created:
         db.flush()
+
+
+def require_plan(db: Session, plan_type: str | None) -> SubscriptionPlan:
+    """Return a seeded plan, creating the local defaults when they are missing."""
+    ensure_default_plans(db)
+    plan = (
+        db.query(SubscriptionPlan)
+        .filter(SubscriptionPlan.plan_type == normalize_plan_type(plan_type))
+        .first()
+    )
+    if plan is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid plan type"
+        )
+    return plan
+
+
+def add_trial_subscription(
+    db: Session, user: User, plan: SubscriptionPlan
+) -> Subscription:
+    """Store the trial on the subscription, which is where plan and dates live."""
+    now = datetime.now(UTC)
+    subscription = Subscription(
+        user_id=user.id,
+        plan_id=plan.id,
+        status="active",
+        start_date=now,
+        end_date=now + timedelta(days=_DEFAULT_TRIAL_DAYS),
+    )
+    db.add(subscription)
+    return subscription
+
 
 # Security configuration from settings
 SECRET_KEY = settings.JWT_SECRET_KEY
@@ -162,21 +195,8 @@ class AuthService(BaseService):
                 detail="Email already registered",
             )
 
-        plan_type = normalize_plan_type(user.plan_type)
-        ensure_default_plans(db)
-        plan = (
-            db.query(SubscriptionPlan)
-            .filter(SubscriptionPlan.plan_type == plan_type)
-            .first()
-        )
-        if not plan:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid plan type"
-            )
-
+        plan = require_plan(db, user.plan_type)
         hashed_password = self.get_password_hash(user.password)
-        now = datetime.now(timezone.utc)
-        trial_end = now + timedelta(days=_DEFAULT_TRIAL_DAYS)
         db_user = User(
             email=user.email,
             username=user.username,
@@ -188,15 +208,7 @@ class AuthService(BaseService):
         )
         db.add(db_user)
         db.flush()
-
-        subscription = Subscription(
-            user_id=db_user.id,
-            plan_id=plan.id,
-            status="active",
-            start_date=now,
-            end_date=trial_end,
-        )
-        db.add(subscription)
+        add_trial_subscription(db, db_user, plan)
         db.commit()
         db.refresh(db_user)
 
@@ -238,25 +250,29 @@ class AuthService(BaseService):
         else:
             raise HTTPException(status_code=400, detail="Unsupported provider")
 
-        # Check if user exists
+        # Returning user: sign-in. Do not open a second trial subscription.
         db_user = db.query(User).filter(User.email == user_data["email"]).first()
         if db_user:
             return UserResponse.model_validate(db_user.to_response_dict())
 
-        # Create new user
+        # New user. User has no plan, is_verified, or trial_end_date columns.
+        # The plan is SubscriptionPlan.plan_type and the trial is
+        # Subscription.start_date/end_date, matching register. hashed_password
+        # is NOT NULL, so store a hash the caller does not know.
+        plan = require_plan(db, PlanType.COR_E.value)
         db_user = User(
             email=user_data["email"],
-            full_name=user_data["name"],
-            plan="cor-e",  # Default to COR-E plan
+            full_name=user_data.get("name"),
+            hashed_password=self.get_password_hash(secrets.token_urlsafe(32)),
             is_active=True,
-            is_verified=True,  # Social auth users are pre-verified
-            trial_end_date=datetime.now(timezone.utc) + timedelta(days=30),
         )
         db.add(db_user)
+        db.flush()
+        add_trial_subscription(db, db_user, plan)
         db.commit()
         db.refresh(db_user)
 
-        return UserResponse.from_orm(db_user)
+        return UserResponse.model_validate(db_user.to_response_dict())
 
     async def get_github_user(self, token: str) -> dict:
         async with httpx.AsyncClient() as client:

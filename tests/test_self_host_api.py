@@ -4,6 +4,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -149,6 +150,52 @@ def test_health_models_chat_and_register(client):
     )
     assert chat.status_code == 200, chat.text
     assert chat.json()["content"]
+
+
+@pytest.mark.asyncio
+async def test_social_auth_registers_new_user_and_signs_in_existing(db, monkeypatch):
+    """GitHub sign-in creates a subscription trial, then finds the same user."""
+    from src.models.subscription import Subscription, SubscriptionPlan
+    from src.models.user import User
+    from src.services.auth_service import AuthService
+
+    column_names = {column.name for column in User.__table__.columns}
+    assert "plan" not in column_names
+    assert "trial_end_date" not in column_names
+    assert "is_verified" not in column_names
+
+    service = AuthService(db)
+
+    async def fake_github(token: str) -> dict:
+        assert token == "github-token"
+        return {"email": "social@example.com", "name": "Social User"}
+
+    monkeypatch.setattr(service, "get_github_user", fake_github)
+
+    created = await service.social_auth("github", "github-token", db)
+    assert created.email == "social@example.com"
+    assert created.full_name == "Social User"
+
+    user = db.query(User).filter(User.email == "social@example.com").one()
+    assert user.hashed_password
+    subscription = db.query(Subscription).filter(Subscription.user_id == user.id).one()
+    plan = (
+        db.query(SubscriptionPlan)
+        .filter(SubscriptionPlan.id == subscription.plan_id)
+        .one()
+    )
+    assert plan.plan_type == "cor-e"
+    assert subscription.status == "active"
+    assert subscription.end_date - subscription.start_date == timedelta(days=30)
+    assert (
+        await service.authenticate_user("social@example.com", "github-token", db)
+        is None
+    )
+
+    signed_in = await service.social_auth("github", "github-token", db)
+    assert signed_in.id == created.id
+    assert db.query(User).filter(User.email == "social@example.com").count() == 1
+    assert db.query(Subscription).filter(Subscription.user_id == user.id).count() == 1
 
 
 @pytest.fixture
