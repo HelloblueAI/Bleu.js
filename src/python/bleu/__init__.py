@@ -4,7 +4,7 @@ Bleu Python module.
 This module provides core Bleu.js functionality in Python.
 """
 
-__version__ = "1.1.7"
+__version__ = "1.5.181"
 __author__ = "Helloblue Inc."
 __email__ = "contact@helloblue.ai"
 __license__ = "MIT"

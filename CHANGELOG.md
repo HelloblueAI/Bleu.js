@@ -1,5 +1,22 @@
 # Changelog
 
+## [v1.5.181] - 2026-12-10
+
+### Fixed
+- **CLI:** `bleu health` calls public `GET /health` and no longer requires an API key. A configured key is checked on an authenticated route, and a rejected key exits nonzero. `bleu quantum teleport` names the `quantum` or `ibm` extra when that import is missing. (#402)
+- **Bearer auth:** An active `bleujs_` API token is accepted on the same routes as a login JWT, including `GET /api/v1/me` and `GET /api/v1/models`. Revoked and unknown tokens stay 401. (#405)
+- **Accounts:** Deactivated users are rejected on login, refresh, and bearer routes. API tokens store `expires_at` (default 90 days; a null expiry from before the column stays valid until revoked). Creating, rotating, listing, and revoking another token requires a login JWT. An API token may still revoke itself. `expires_in_days` must be a strict integer from 1 through `API_TOKEN_EXPIRE_DAYS`. The legacy `get_current_user` helper returns 401 for an inactive user. (#406, #407)
+- **Social sign-in:** A private GitHub email is taken from the primary verified address, then any verified address. Lookup failures do not open a second account, and a noreply address cannot be claimed by password registration. Sign-in matches a normalized email and then GitHub's numeric user id. (#403, #404)
+- **Self-host:** Alembic uses `DATABASE_URL`, comma-separated `ALLOWED_HOSTS` loads, authenticated routes receive a user, and public registration does not grant admin flags. (#402)
+
+### Changed
+- Dependency floors not in the 1.5.180 package: Qiskit 2.6.3, FastAPI, uvicorn, and pydantic-settings (#394); Dask `>=2026.11.0` (#395); Plotly `>=7.2.0` (#396).
+- Install docs describe the published extras. The README notes confirmed UW Bothell GPU access for student projects. (#400, #402)
+
+### Security
+- **CLI config:** `bleu config set` writes `~/.bleujs/config.json` atomically with owner-only mode `0600` and creates `~/.bleujs` as `0700`. Saving tightens an existing group- or world-readable config file and directory. Reading an API key from a group- or world-readable config file warns once and does not print the key. (#408)
+- The security scan fails on actionable Safety findings and on pip-audit vulnerabilities. The Ray CVE-2023-48022 ignore is limited to optional local and CI extras, and an expired ignore stops suppressing findings. (#398, #399, #401)
+
 ## [v1.5.180] - 2026-12-07
 
 ### Security
@@ -61,9 +78,6 @@
 
 
 ## Unreleased
-
-### Security
-- **CLI config permissions:** `bleu config set` writes `~/.bleujs/config.json` atomically with owner-only mode `0600` and creates `~/.bleujs` as `0700`. Saving also tightens an existing group- or world-readable config file and directory. Reading an API key from a group- or world-readable config file warns once and does not print the key. The save command does not emit that warning, because it tightens the file.
 
 ### Performance
 - **`process_optimizer`:** Pre-compute duration mean in bottleneck detection (O(n) vs O(n²)); cache critical path and analysis results; replace exponential `all_simple_paths` with topological parallel groups; RL early stopping; direct tensor state encoding; CPU-aware `ThreadPoolExecutor` and `differential_evolution` workers.
