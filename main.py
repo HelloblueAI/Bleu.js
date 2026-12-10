@@ -15,12 +15,29 @@ import os
 import sys
 
 
+def resolve_bind_address() -> tuple[str, int]:
+    """Host and port for ``python main.py``.
+
+    ``.env.example`` sets ``HOST`` and ``PORT``. ``API_HOST`` and ``API_PORT``
+    remain as fallbacks. The default is 127.0.0.1:8000.
+    """
+    try:
+        from dotenv import load_dotenv
+
+        # Documented self-host runs from the repo root, where .env lives.
+        load_dotenv(dotenv_path=os.path.join(os.getcwd(), ".env"), override=False)
+    except ImportError:
+        pass
+    host = os.getenv("HOST") or os.getenv("API_HOST") or "127.0.0.1"
+    raw_port = os.getenv("PORT") or os.getenv("API_PORT") or "8000"
+    return host, int(raw_port)
+
+
 def _run_product_app() -> None:
     """Run the canonical Bleu.js product app (src.main:app)."""
     import uvicorn
 
-    host = os.getenv("API_HOST", "127.0.0.1")
-    port = int(os.getenv("API_PORT", "8000"))
+    host, port = resolve_bind_address()
     reload = os.getenv("BLEUJS_RELOAD", "").lower() in ("1", "true", "yes")
     uvicorn.run(
         "src.main:app",
@@ -34,8 +51,7 @@ def _run_legacy_backend() -> None:
     """Run the legacy ML/internal backend (src.python.backend.main:app)."""
     import uvicorn
 
-    host = os.getenv("API_HOST", "127.0.0.1")
-    port = int(os.getenv("API_PORT", "8000"))
+    host, port = resolve_bind_address()
     try:
         uvicorn.run(
             "src.python.backend.main:app",

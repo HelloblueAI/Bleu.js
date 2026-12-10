@@ -9,69 +9,75 @@
 
 ## 🎯 Installation Options
 
+Published extras are declared in `pyproject.toml` (`[tool.poetry.extras]`). The version users install is the `version` field there (`1.5.180`), which matches `src/bleujs/__init__.py`. There is no `bleu-js[dev]` extra.
+
 ### **Option 1: Basic Installation (Recommended for New Users)**
 
 ```bash
-# Simple installation with core features
 pip install bleu-js
 ```
 
 **What's included:**
 
-- ✅ Core AI/ML functionality
-- ✅ Web framework (FastAPI)
-- ✅ Security features
-- ✅ Database support
-- ✅ AWS integration
+- API client (`bleujs.api_client.BleuAPIClient`)
+- CLI (`bleu` / `bleujs`)
+- Core `BleuJS` helpers
 
-### **Option 2: ML Features Installation**
+### **Option 2: ML (`bleu-js[ml]`)**
 
 ```bash
-# Install with machine learning capabilities
 pip install "bleu-js[ml]"
 ```
 
-**Additional features:**
+Pandas, scikit-learn, and XGBoost.
 
-- ✅ TensorFlow 2.16+
-- ✅ PyTorch 2.2+
-- ✅ Transformers 4.37+
-
-### **Option 3: Quantum Computing Installation**
+### **Option 3: Quantum (`bleu-js[quantum]`)**
 
 ```bash
-# Install with quantum computing features
 pip install "bleu-js[quantum]"
 ```
 
-**Additional features:**
+Qiskit, Qiskit Aer, and PennyLane. `bleu quantum teleport` needs this extra.
 
-- ✅ Qiskit 0.44+
-- ✅ Cirq 1.2+
-- ✅ PennyLane 0.32+
-- ✅ Quantum optimization tools
-
-### **Option 4: Full Installation (Advanced Users)**
+### **Option 4: Deep learning (`bleu-js[deep]`)**
 
 ```bash
-# Install with all features
-pip install "bleu-js[all]"
+pip install "bleu-js[deep]"
 ```
 
-**Includes everything:**
+PyTorch, TensorFlow, Keras, and SHAP.
 
-- ✅ All ML features
-- ✅ All quantum features
-- ✅ Development tools
-- ✅ Monitoring and observability
+### **Option 5: IBM Quantum (`bleu-js[ibm]`)**
 
-### **Option 5: Development Installation**
+```bash
+pip install "bleu-js[quantum,ibm]"
+```
+
+`qiskit-ibm-runtime`, used with the quantum extra for `bleu quantum teleport --ibm`.
+
+### **Option 6: Server dependencies (`bleu-js[server]`)**
+
+```bash
+pip install "bleu-js[server]"
+```
+
+This installs FastAPI, Uvicorn, SQLAlchemy, Alembic, and the other server libraries. It does not install the self-hosted app. Clone this repository and run `pip install -e ".[server]"` to start `python main.py`.
+
+### **Option 7: Full stack and CI**
+
+```bash
+pip install "bleu-js[all]"     # ml, quantum, deep, ibm, server, gpu
+pip install -e ".[ci]"         # contributor tests; not an end-user extra
+```
+
+### **Option 8: Development from a clone**
 
 ```bash
 git clone https://github.com/HelloblueAI/Bleu.js.git
 cd Bleu.js
 python -m venv .venv && source .venv/bin/activate
-pip install -e .                  # SDK + CLI; see CONTRIBUTING.md#-development-setup
+pip install -e .                  # SDK + CLI
+pip install -e ".[ci]"            # tests; see CONTRIBUTING.md
 ```
 
 ## 🔧 Troubleshooting
@@ -155,11 +161,9 @@ pip install "bleu-js[ml]"
 ### **Test Basic Installation**
 
 ```bash
-# Verify installation
-python -c "import bleu_js; print('✅ Bleu.js installed successfully!')"
-
-# Check version
-python -c "import bleu_js; print(f'Version: {bleu_js.__version__}')"
+python -c "import bleujs; print('Bleu.js', bleujs.__version__)"
+bleu version
+bleu health
 ```
 
 ### **Test ML Features**
@@ -177,88 +181,64 @@ print(f"PyTorch version: {torch.__version__}")
 ### **Test Quantum Features**
 
 ```python
-# Test Qiskit
 import qiskit
 print(f"Qiskit version: {qiskit.__version__}")
-
-# Test Cirq
-import cirq
-print(f"Cirq version: {cirq.__version__}")
 ```
 
 ## 📦 Package Structure
 
-### **Core Package (`bleu-js`)**
+Extras below are the ones `pip` accepts for the published package. There is no `[dev]` or `[monitoring]` extra. Contributor lint tools are in `requirements-dev.txt` after `pip install -e ".[ci]"`.
 
-- Web framework (FastAPI)
-- Database integration
-- Security features
-- AWS integration
-- Basic utilities
+### **Core (`bleu-js`)**
 
-### **ML Package (`bleu-js[ml]`)**
+- API client and CLI
 
-- TensorFlow integration
-- PyTorch support
-- Transformers library
-- Scikit-learn utilities
+### **`bleu-js[ml]`**
 
-### **Quantum Package (`bleu-js[quantum]`)**
+- pandas, scikit-learn, xgboost
 
-- Qiskit quantum computing
-- Cirq quantum circuits
-- PennyLane quantum ML
-- Quantum optimization
+### **`bleu-js[quantum]`**
 
-### **Development Package (`bleu-js[dev]`)**
+- qiskit, qiskit-aer, pennylane
 
-- Testing tools (pytest)
-- Code formatting (black)
-- Linting (flake8)
-- Type checking (mypy)
+### **`bleu-js[deep]`**
 
-### **Monitoring Package (`bleu-js[monitoring]`)**
+- torch, tensorflow, keras, shap
 
-- Prometheus metrics
-- OpenTelemetry tracing
-- Structured logging
+### **`bleu-js[ibm]`**
+
+- qiskit-ibm-runtime
+
+### **`bleu-js[server]`**
+
+- FastAPI and database dependencies only. The app is this git repository.
+
+### **`bleu-js[all]` and `bleu-js[ci]`**
+
+- `[all]` combines the optional stacks, including GPU (`gputil`)
+- `[ci]` is the contributor install and omits `gputil`
 
 ## 🚀 Quick Start Examples
 
 ### **Basic Usage**
 
 ```python
-from bleu_js import BleuJS
+from bleujs.api_client import BleuAPIClient
 
-# Initialize the framework
-bleu = BleuJS()
-
-# Start the web server
-bleu.run()
+client = BleuAPIClient()  # reads BLEUJS_API_KEY
+print(client.chat([{"role": "user", "content": "Hello"}]).content)
 ```
 
-### **ML Usage**
+### **ML Usage** (`bleu-js[ml]`)
 
 ```python
-from bleu_js.ml import MLProcessor
-
-# Initialize ML processor
-ml = MLProcessor()
-
-# Train a model
-model = ml.train_model(data)
+from bleujs.ml import HybridTrainer
 ```
 
-### **Quantum Usage**
+### **Quantum Usage** (`bleu-js[quantum]`)
 
-```python
-from bleu_js.quantum import QuantumProcessor
-
-# Initialize quantum processor
-quantum = QuantumProcessor()
-
-# Run quantum circuit
-result = quantum.run_circuit(circuit)
+```bash
+bleu quantum teleport
 ```
 
 ## 📞 Support

@@ -1,6 +1,7 @@
 import logging
+import secrets
 import smtplib
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from email.mime.text import MIMEText
 from typing import Any
 
@@ -13,12 +14,82 @@ from sqlalchemy.orm import Session
 
 from src.config.settings import settings
 from src.database import get_db
-from src.models.subscription import Subscription, SubscriptionPlan
+from src.models.subscription import PlanType, Subscription, SubscriptionPlan
 from src.models.user import User
 from src.schemas.user import UserCreate, UserResponse
 from src.utils.base_classes import BaseService
 
 logger = logging.getLogger(__name__)
+
+_DEFAULT_TRIAL_DAYS = 30
+_PLAN_ALIASES = {
+    "core": PlanType.COR_E.value,
+    "cor-e": PlanType.COR_E.value,
+    "cor_e": PlanType.COR_E.value,
+    "enterprise": PlanType.ENTERPRISE.value,
+}
+
+
+def normalize_plan_type(value: str | None) -> str:
+    """Map a registration plan name onto a stored plan_type."""
+    raw = (value or PlanType.COR_E.value).strip().lower()
+    return _PLAN_ALIASES.get(raw, raw)
+
+
+def ensure_default_plans(db: Session) -> None:
+    """Insert the local COR-E and Enterprise plans when the table is empty of them."""
+    defaults = (
+        ("COR-E", PlanType.COR_E.value, 0, 100000),
+        ("Enterprise", PlanType.ENTERPRISE.value, 0, 100000),
+    )
+    existing = {row[0] for row in db.query(SubscriptionPlan.plan_type).all()}
+    created = False
+    for name, plan_type, price, api_calls_limit in defaults:
+        if plan_type in existing:
+            continue
+        db.add(
+            SubscriptionPlan(
+                name=name,
+                plan_type=plan_type,
+                price=price,
+                api_calls_limit=api_calls_limit,
+            )
+        )
+        created = True
+    if created:
+        db.flush()
+
+
+def require_plan(db: Session, plan_type: str | None) -> SubscriptionPlan:
+    """Return a seeded plan, creating the local defaults when they are missing."""
+    ensure_default_plans(db)
+    plan = (
+        db.query(SubscriptionPlan)
+        .filter(SubscriptionPlan.plan_type == normalize_plan_type(plan_type))
+        .first()
+    )
+    if plan is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid plan type"
+        )
+    return plan
+
+
+def add_trial_subscription(
+    db: Session, user: User, plan: SubscriptionPlan
+) -> Subscription:
+    """Store the trial on the subscription, which is where plan and dates live."""
+    now = datetime.now(UTC)
+    subscription = Subscription(
+        user_id=user.id,
+        plan_id=plan.id,
+        status="active",
+        start_date=now,
+        end_date=now + timedelta(days=_DEFAULT_TRIAL_DAYS),
+    )
+    db.add(subscription)
+    return subscription
+
 
 # Security configuration from settings
 SECRET_KEY = settings.JWT_SECRET_KEY
@@ -26,7 +97,9 @@ ALGORITHM = settings.JWT_ALGORITHM
 ACCESS_TOKEN_EXPIRE_MINUTES = settings.JWT_ACCESS_TOKEN_EXPIRE_MINUTES
 REFRESH_SECRET_KEY = settings.JWT_SECRET_KEY  # Using same secret key for refresh tokens
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+# pbkdf2_sha256 is built into passlib. The [server] extra does not install
+# bcrypt, and passlib's bcrypt backend is what made registration fail.
+pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
 
 
@@ -114,8 +187,7 @@ class AuthService(BaseService):
         return UserResponse.model_validate(user.to_response_dict())
 
     async def create_user(self, user: UserCreate, db: Session) -> UserResponse:
-        """Create a new user with subscription."""
-        # Check if user exists
+        """Create a new user with a subscription on a seeded local plan."""
         db_user = db.query(User).filter(User.email == user.email).first()
         if db_user:
             raise HTTPException(
@@ -123,44 +195,25 @@ class AuthService(BaseService):
                 detail="Email already registered",
             )
 
-        # Get the selected plan
-        plan = (
-            db.query(SubscriptionPlan)
-            .filter(SubscriptionPlan.plan_type == user.plan_type)
-            .first()
-        )
-        if not plan:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid plan type"
-            )
-
-        # Create user
+        plan = require_plan(db, user.plan_type)
         hashed_password = self.get_password_hash(user.password)
-        trial_end_date = datetime.now(timezone.utc) + timedelta(days=plan.trial_days)
-
         db_user = User(
             email=user.email,
+            username=user.username,
             hashed_password=hashed_password,
             full_name=user.full_name,
-            trial_end_date=trial_end_date,
+            is_active=user.is_active,
+            # Public registration cannot grant privileges. UserCreate inherits
+            # these fields from UserBase, and the defaults on the model are false.
+            is_superuser=False,
+            is_admin=False,
         )
         db.add(db_user)
+        db.flush()
+        add_trial_subscription(db, db_user, plan)
         db.commit()
         db.refresh(db_user)
 
-        # Create subscription
-        subscription = Subscription(
-            user_id=db_user.id,
-            plan_id=plan.id,
-            plan_type=user.plan_type,
-            status="active",
-            current_period_start=datetime.now(timezone.utc),
-            current_period_end=trial_end_date,
-        )
-        db.add(subscription)
-        db.commit()
-
-        # Send verification email
         await self.send_verification_email(user.email)
 
         return UserResponse.model_validate(db_user.to_response_dict())
@@ -199,25 +252,29 @@ class AuthService(BaseService):
         else:
             raise HTTPException(status_code=400, detail="Unsupported provider")
 
-        # Check if user exists
+        # Returning user: sign-in. Do not open a second trial subscription.
         db_user = db.query(User).filter(User.email == user_data["email"]).first()
         if db_user:
             return UserResponse.model_validate(db_user.to_response_dict())
 
-        # Create new user
+        # New user. User has no plan, is_verified, or trial_end_date columns.
+        # The plan is SubscriptionPlan.plan_type and the trial is
+        # Subscription.start_date/end_date, matching register. hashed_password
+        # is NOT NULL, so store a hash the caller does not know.
+        plan = require_plan(db, PlanType.COR_E.value)
         db_user = User(
             email=user_data["email"],
-            full_name=user_data["name"],
-            plan="cor-e",  # Default to COR-E plan
+            full_name=user_data.get("name"),
+            hashed_password=self.get_password_hash(secrets.token_urlsafe(32)),
             is_active=True,
-            is_verified=True,  # Social auth users are pre-verified
-            trial_end_date=datetime.now(timezone.utc) + timedelta(days=30),
         )
         db.add(db_user)
+        db.flush()
+        add_trial_subscription(db, db_user, plan)
         db.commit()
         db.refresh(db_user)
 
-        return UserResponse.from_orm(db_user)
+        return UserResponse.model_validate(db_user.to_response_dict())
 
     async def get_github_user(self, token: str) -> dict:
         async with httpx.AsyncClient() as client:
@@ -247,7 +304,14 @@ class AuthService(BaseService):
             return {"email": user_data["email"], "name": user_data["name"]}
 
     async def send_verification_email(self, email: str):
-        """Send email verification link to user."""
+        """Send email verification link to user.
+
+        Registration still succeeds when SMTP is not configured. The example
+        environment leaves SMTP credentials unset.
+        """
+        if not (settings.SMTP_USERNAME or "").strip():
+            logger.info("SMTP is not configured; skipping verification email")
+            return False
         try:
             # Create verification token
             token = self.create_access_token(
@@ -303,5 +367,15 @@ class AuthService(BaseService):
         return {"status": "authenticated", "service": "auth"}
 
 
-def get_current_user_dep(db: Session = Depends(get_db)):
-    return AuthService(db).get_current_user
+async def get_current_user_dep(
+    token: str = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+) -> UserResponse:
+    """Resolve the bearer token to a user.
+
+    Use ``Depends(get_current_user_dep)`` and do not call this function.
+    Calling it used to return the unbound method, so routes saw a function
+    and crashed with ``'function' object has no attribute 'id'``.
+    A missing or invalid token is HTTP 401.
+    """
+    return await AuthService(db).get_current_user(token)

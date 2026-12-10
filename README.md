@@ -20,7 +20,7 @@
   </a>
 </div>
 
-`pip install bleu-js` installs the Python SDK and CLI. They call the public hosted API at `https://api.bleujs.org`. Machine learning, quantum computing, and deep learning are optional extras (`[ml]`, `[quantum]`, `[deep]`), not the default install. `[server]` runs the optional self-hosted app.
+`pip install bleu-js` installs the Python SDK and CLI. They call the public hosted API at `https://api.bleujs.org`. Machine learning, quantum computing, and deep learning are optional extras (`[ml]`, `[quantum]`, `[deep]`), not the default install. The `[server]` extra installs the dependencies for the optional self-hosted app. That app is in this repository (`python main.py`); it is not shipped inside the PyPI wheel.
 
 Bleu OS was removed from this project. Older PyPI release pages that describe Bleu OS, including “the world’s first OS” and speed claims, are historical.
 
@@ -66,7 +66,7 @@ print(BleuAPIClient().chat([{"role": "user", "content": "Say hello."}]).content)
 CLI. To avoid an environment variable in Python, pass
 `BleuAPIClient(api_key="bleujs_sk_...")`.
 
-**4. Verify** (optional): `bleu version` or `bleujs version` · `bleu health` or `bleujs health`
+**4. Verify** (optional): `bleu version` or `bleujs version` · `bleu health` or `bleujs health` (public `/health`; no API key required)
 
 **Walkthrough:** [Get started](docs/GET_STARTED.md) · [Quickstart](docs/QUICKSTART.md) · [API Client Guide](docs/API_CLIENT_GUIDE.md)
 
@@ -87,7 +87,7 @@ bleu chat "Hello"
 |------|---------|
 | SDK + CLI (daily dev) | `pip install -e .` |
 | Tests / CI parity | `pip install -e ".[ci]"` |
-| Self-host FastAPI app | `pip install -e ".[server]"` |
+| Self-host FastAPI app | `pip install -e ".[server]"` from a clone (`[server]` on PyPI is dependencies only) |
 | Full ML + quantum + server | `pip install -e ".[all]"` |
 
 **Setup:** [Contributing → Development setup](docs/CONTRIBUTING.md#-development-setup) · [Install from source](docs/INSTALLATION.md#using-pip-from-source)
@@ -102,10 +102,12 @@ bleu chat "Hello"
 | ML | `pip install "bleu-js[ml]"` | XGBoost, scikit-learn |
 | Quantum | `pip install "bleu-js[quantum]"` | Qiskit, PennyLane |
 | Deep | `pip install "bleu-js[deep]"` | PyTorch, TensorFlow |
-| Server | `pip install -e ".[server]"` | Self-host product app |
-| Full | `pip install "bleu-js[all]"` | Everything |
+| IBM | `pip install "bleu-js[ibm]"` | IBM Quantum runtime (use with `[quantum]`) |
+| Server | `pip install -e ".[server]"` from a clone | Dependencies for the self-hosted app. The app code is not in the PyPI package. |
+| Full | `pip install "bleu-js[all]"` | ML, quantum, deep, IBM, server, and GPU dependencies |
+| CI | `pip install -e ".[ci]"` | Contributor tests. There is no `[dev]` extra. |
 
-**Self-host:** copy [`.env.example`](.env.example) → `.env`, then `python main.py`. See [INSTALLATION.md](docs/INSTALLATION.md) and [SECURITY.md](SECURITY.md).
+**Self-host:** clone this repo, `pip install -e ".[server]"`, copy [`.env.example`](.env.example) → `.env`, run `alembic upgrade head`, then `python main.py` (binds `127.0.0.1` from `HOST`/`PORT`). `pip install "bleu-js[server]"` from PyPI installs those dependencies and does not include the app. See [INSTALLATION.md](docs/INSTALLATION.md) and [SECURITY.md](SECURITY.md).
 
 ---
 

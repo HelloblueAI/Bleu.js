@@ -1,7 +1,8 @@
 """Application settings."""
 
+import json
 import os
-from typing import List
+from typing import Annotated
 
 from pydantic import (
     AnyUrl,
@@ -12,7 +13,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from src.config.rate_limiting_config import RateLimitingConfig
 from src.config.redis_config import RedisConfig
@@ -66,8 +67,9 @@ class Settings(BaseSettings):
     API_VERSION: str = "v1"
     API_PREFIX: str = "/api"
 
-    # Security: Allowed hosts for TrustedHostMiddleware
-    ALLOWED_HOSTS: List[str] = Field(
+    # Comma-separated in .env.example. NoDecode skips JSON parsing so
+    # "localhost,127.0.0.1" is handed to parse_allowed_hosts.
+    ALLOWED_HOSTS: Annotated[list[str], NoDecode] = Field(
         default=["localhost", "127.0.0.1", "::1"], alias="ALLOWED_HOSTS"
     )
 
@@ -180,9 +182,24 @@ class Settings(BaseSettings):
     @field_validator("ALLOWED_HOSTS", mode="before")
     @classmethod
     def parse_allowed_hosts(cls, v):
-        """Parse ALLOWED_HOSTS from string or list."""
+        """Accept a comma-separated string or a JSON list."""
+        default = ["localhost", "127.0.0.1", "::1"]
+        if v is None:
+            return default
         if isinstance(v, str):
-            return [host.strip() for host in v.split(",")]
+            stripped = v.strip()
+            if not stripped:
+                return default
+            if stripped.startswith("["):
+                try:
+                    parsed = json.loads(stripped)
+                except json.JSONDecodeError:
+                    parsed = None
+                if isinstance(parsed, list):
+                    hosts = [str(host).strip() for host in parsed if str(host).strip()]
+                    return hosts or default
+            hosts = [host.strip() for host in stripped.split(",") if host.strip()]
+            return hosts or default
         return v
 
     @property

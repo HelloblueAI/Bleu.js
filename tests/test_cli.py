@@ -10,7 +10,7 @@ import io
 import os
 import sys
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -215,20 +215,152 @@ class TestCLIEncoding:
         assert "✅" not in result.output
 
 
-class TestCLIHealthNoKey:
-    """Test bleu health when API key is not set."""
+def _healthy_response():
+    response = MagicMock()
+    response.status_code = 200
+    response.json.return_value = {"status": "healthy"}
+    return response
 
-    def test_health_without_key_exit_nonzero(self, runner, no_api_key):
-        """Without API key, bleu health exits non-zero and mentions API key."""
-        result = runner.invoke(cli, ["health"])
+
+class TestCLIHealth:
+    """Public /health does not need a key, and a key is checked separately."""
+
+    def test_health_without_key_uses_public_route(
+        self, runner, no_api_key, monkeypatch
+    ):
+        """No key: public health succeeds and the output does not accept a key."""
+        monkeypatch.delenv("BLEUJS_BASE_URL", raising=False)
+        with (
+            patch("httpx.get", return_value=_healthy_response()) as mock_get,
+            patch("bleujs.cli.BleuAPIClient") as mock_client,
+        ):
+            result = runner.invoke(cli, ["health"])
+        assert result.exit_code == 0, result.output
+        assert "Public API health check passed" in result.output
+        assert "API key: not set" in result.output
+        assert "API key: accepted" not in result.output
+        assert "API connection healthy" not in result.output
+        mock_client.assert_not_called()
+        called_url = mock_get.call_args.args[0]
+        assert called_url == "https://api.bleujs.org/health"
+
+    def test_health_rejects_invalid_key(self, runner, no_api_key, monkeypatch):
+        """A fake key must not be reported as accepted."""
+        monkeypatch.setenv("BLEUJS_API_KEY", "not-a-real-key")
+        monkeypatch.delenv("BLEUJS_BASE_URL", raising=False)
+        from bleujs.api_client import AuthenticationError
+
+        instance = MagicMock()
+        instance.list_models.side_effect = AuthenticationError("Invalid API key")
+        with (
+            patch("httpx.get", return_value=_healthy_response()),
+            patch("bleujs.cli.BleuAPIClient", return_value=instance),
+        ):
+            result = runner.invoke(cli, ["health"])
         assert result.exit_code != 0
-        assert "API key" in result.output or "key" in result.output.lower()
+        assert "API key was rejected" in result.output
+        assert "API key: accepted" not in result.output
+        assert "API connection healthy" not in result.output
+        instance.list_models.assert_called_once()
+
+    def test_health_accepts_validated_key(self, runner, no_api_key, monkeypatch):
+        """A key is reported as accepted only after an authenticated call succeeds."""
+        monkeypatch.setenv("BLEUJS_API_KEY", "bleujs_sk_test")
+        instance = MagicMock()
+        instance.list_models.return_value = []
+        with (
+            patch("httpx.get", return_value=_healthy_response()),
+            patch("bleujs.cli.BleuAPIClient", return_value=instance),
+        ):
+            result = runner.invoke(cli, ["health"])
+        assert result.exit_code == 0, result.output
+        assert "Public API health check passed" in result.output
+        assert "API key: accepted" in result.output
+        instance.close.assert_called_once()
+
+    def test_health_public_failure_does_not_accept_key(
+        self, runner, no_api_key, monkeypatch
+    ):
+        """A failed public check exits nonzero and does not validate a key."""
+        monkeypatch.setenv("BLEUJS_API_KEY", "bleujs_sk_test")
+        failed = MagicMock()
+        failed.status_code = 503
+        failed.json.return_value = {"status": "down"}
+        with (
+            patch("httpx.get", return_value=failed),
+            patch("bleujs.cli.BleuAPIClient") as mock_client,
+        ):
+            result = runner.invoke(cli, ["health"])
+        assert result.exit_code != 0
+        assert "Public API health check failed" in result.output
+        assert "API key: accepted" not in result.output
+        mock_client.assert_not_called()
 
     def test_chat_without_key_exit_nonzero(self, runner, no_api_key):
         """Without API key, bleu chat exits non-zero and mentions API key."""
         result = runner.invoke(cli, ["chat", "Hello"])
         assert result.exit_code != 0
         assert "API key" in result.output or "key" in result.output.lower()
+
+
+class TestCLIOptionalDependencies:
+    """Optional extras must fail with an install hint, not a traceback."""
+
+    def test_quantum_teleport_blocks_real_qiskit_import(self, runner, monkeypatch):
+        """The circuit call itself, not only the module import, is guarded."""
+        import builtins
+        import sys
+
+        real_import = builtins.__import__
+
+        def guarded(name, globals=None, locals=None, fromlist=(), level=0):
+            root = name.split(".", 1)[0]
+            if root in {"qiskit", "qiskit_aer"}:
+                raise ModuleNotFoundError(f"No module named {name!r}")
+            return real_import(name, globals, locals, fromlist, level)
+
+        monkeypatch.setattr(builtins, "__import__", guarded)
+        for mod in list(sys.modules):
+            if mod.split(".", 1)[0] in {"qiskit", "qiskit_aer"}:
+                monkeypatch.delitem(sys.modules, mod, raising=False)
+
+        result = runner.invoke(cli, ["quantum", "teleport", "--shots", "1"])
+        assert result.exit_code != 0
+        assert 'pip install "bleu-js[quantum]"' in result.output
+        assert "Traceback" not in result.output
+        assert not isinstance(result.exception, ModuleNotFoundError)
+
+    def test_quantum_teleport_without_qiskit(self, runner, monkeypatch):
+        """Missing qiskit is reported as the quantum extra."""
+
+        def _missing(*_args, **_kwargs):
+            raise ModuleNotFoundError("No module named 'qiskit'")
+
+        monkeypatch.setattr(
+            "bleujs.teleportation.build_teleportation_circuit", _missing
+        )
+        monkeypatch.setattr(
+            "bleujs.teleportation.run_teleportation_simulator", _missing
+        )
+        result = runner.invoke(cli, ["quantum", "teleport", "--shots", "8"])
+        assert result.exit_code != 0
+        assert 'pip install "bleu-js[quantum]"' in result.output
+        assert "Traceback" not in result.output
+        assert not isinstance(result.exception, ModuleNotFoundError)
+
+    def test_quantum_teleport_ibm_without_runtime(self, runner, monkeypatch):
+        """Missing qiskit-ibm-runtime is reported as the ibm extra."""
+        monkeypatch.setenv("QISKIT_IBM_TOKEN", "dummy-token")
+
+        def _missing(*_args, **_kwargs):
+            raise ModuleNotFoundError("No module named 'qiskit_ibm_runtime'")
+
+        monkeypatch.setattr("bleujs.ibm_runtime.run_teleportation_on_ibm", _missing)
+        result = runner.invoke(cli, ["quantum", "teleport", "--ibm", "--shots", "8"])
+        assert result.exit_code != 0
+        assert 'pip install "bleu-js[ibm]"' in result.output
+        assert "Traceback" not in result.output
+        assert not isinstance(result.exception, ModuleNotFoundError)
 
 
 class TestCLIHelp:

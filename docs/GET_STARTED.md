@@ -88,7 +88,7 @@ bleu version   # or: bleujs version
 bleu health    # or: bleujs health
 ```
 
-`bleu health` (or `bleujs health`) checks connectivity to the Bleu.js API.
+`bleu health` (or `bleujs health`) checks public `GET /health`. It does not need an API key. If a key is set, the command also checks that key and exits nonzero when the key is rejected.
 
 ---
 

@@ -4,7 +4,9 @@ The version on `main` is not what PyPI shows. **PyPI** is updated only when the 
 
 ## How a release starts
 
-**Release Management** (`.github/workflows/release.yml`) runs when a maintainer pushes a version tag (`v*`), such as `v1.5.178`. A merge to `main` does not publish. The version-bump workflow is manual and does not run after an ordinary push.
+**Release Management** (`.github/workflows/release.yml`) runs when a maintainer pushes a version tag (`v*`), such as `v1.5.180`. A merge to `main` does not publish. The version-bump workflow is manual and does not run after an ordinary push.
+
+The version users install is the `version` field in [`pyproject.toml`](../pyproject.toml). `src/bleujs/__init__.py` (`__version__`) must match it. Do not copy the version into this page as a second source except when naming the package that is already on PyPI.
 
 A tag pushed with `GITHUB_TOKEN` does not start other workflows. Release Management is started by a person's tag push, or by the version-bump workflow calling `gh workflow run` after it creates a new tag. It does not run from `workflow_run`.
 
@@ -32,10 +34,10 @@ If PyPI still shows an old version (e.g. 1.3.29) even though **`PYPI_API_TOKEN` 
 2. **Publish a new version**
    - Set the version in `pyproject.toml` and the matching `__version__` files, add a changelog entry, and merge that commit.
    - Tag that exact commit and push the tag: `git tag -a vX.Y.Z -m "Release vX.Y.Z"` then `git push origin vX.Y.Z`.
-   - The current published package is `1.5.178`. The next release needs a higher version.
+   - The current published package is `1.5.180` (`pyproject.toml`). The next release needs a higher version.
 
 3. **Tell users**
-   - The published install is `pip install -U "bleu-js>=1.5.178"`.
+   - The published install is `pip install -U "bleu-js>=1.5.180"`. Extras are `ml`, `deep`, `quantum`, `ibm`, `server`, `gpu`, `all`, and `ci`. There is no `dev` extra. `[server]` installs dependencies only; the self-hosted app is this repository.
    - A not-yet-published commit can be installed from GitHub:
      ```bash
      pip install 'bleu-js @ git+https://github.com/HelloblueAI/Bleu.js@vX.Y.Z'

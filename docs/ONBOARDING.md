@@ -258,7 +258,7 @@ Look for these labels:
 python --version  # Should be 3.11+
 
 # Reinstall dependencies
-pip install -e ".[dev]" --force-reinstall
+pip install -e ".[ci]" --force-reinstall
 
 # Clear cache
 pytest --cache-clear
@@ -273,7 +273,7 @@ pytest --cache-clear
 cd /path/to/Bleu.js
 
 # Install in development mode
-pip install -e ".[dev]"
+pip install -e ".[ci]"
 
 # Verify import
 python -c "from bleujs import BleuJS"
