@@ -49,19 +49,19 @@ EOF
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
-pip install -e ".[server]"       # self-host stack; SDK-only: pip install -e .
+pip install -e ".[server]"       # from this clone. PyPI bleu-js[server] installs dependencies only.
 ```
 
 ### Step 4: Initialize Database (30 sec)
 
 ```bash
-alembic upgrade head
+alembic upgrade head             # DATABASE_URL from .env, else sqlite:///./bleujs.db
 ```
 
 ### Step 5: Start Application (30 sec)
 
 ```bash
-uvicorn src.api.main:app --reload --host 0.0.0.0 --port 8000
+python main.py                   # binds HOST:PORT from .env, default 127.0.0.1:8000
 ```
 
 ### Step 6: Test It! (30 sec)

@@ -84,7 +84,7 @@ bleu chat "Hello"
 | `requirements-dev.txt` | lint/test tools (after editable install) |
 
 ```bash
-pip install -e ".[server]"         # self-host FastAPI app (database, uvicorn, …)
+pip install -e ".[server]"         # self-host deps from a clone (the PyPI extra does not include the app)
 pip install -e ".[ci]"             # run the full test suite locally
 ```
 
@@ -164,6 +164,8 @@ For the full test suite: `pip install -e ".[ci]"` and `pip install -r requiremen
 
 **Best for:** Self-hosting the FastAPI product app
 
+`pip install "bleu-js[server]"` from PyPI installs dependencies only. The app (`main.py`, `src/main.py`) is in this repository, not in the wheel or sdist. Clone the repo and install the extra from that checkout.
+
 ```bash
 git clone https://github.com/HelloblueAI/Bleu.js.git
 cd Bleu.js
@@ -171,11 +173,14 @@ python3 -m venv .venv && source .venv/bin/activate
 
 pip install -e ".[server]"          # or: pip install -r requirements-all.txt for full stack
 
-cp .env.example .env                # set production secrets and DATABASE_URL
-alembic upgrade head
-python main.py
-# Or: uvicorn src.main:app --host 0.0.0.0 --port 8000 --workers 4
+cp .env.example .env                # SQLite and comma-separated ALLOWED_HOSTS are valid
+alembic upgrade head                # uses DATABASE_URL from the environment or .env
+python main.py                      # binds HOST:PORT from .env, default 127.0.0.1:8000
+# Production bind, when you mean to expose it:
+# uvicorn src.main:app --host 0.0.0.0 --port 8000 --workers 4
 ```
+
+After startup, `GET /health` is public. `GET /api/v1/models` and `POST /api/v1/chat` require a bearer token from `POST /api/v1/token`. `POST /api/v1/register` creates a local user (optional `plan_type`: `cor-e` or `enterprise`).
 
 ---
 
@@ -239,7 +244,7 @@ The names below are the ones in [`.env.example`](../.env.example). Secret handli
 | `JWT_ACCESS_TOKEN_EXPIRE_MINUTES` | Access-token lifetime, in minutes. | `30` | set for the deployment |
 | `JWT_REFRESH_TOKEN_EXPIRE_DAYS` | Refresh-token lifetime, in days. | `7` | set for the deployment |
 | `CORS_ORIGINS` | Browser origins allowed to call the app. | `http://localhost:3000,http://127.0.0.1:3000` | the real site origins |
-| `ALLOWED_HOSTS` | Hostnames the app accepts. | `localhost,127.0.0.1` | the real hostnames |
+| `ALLOWED_HOSTS` | Hostnames the app accepts. Comma-separated or a JSON list. | `localhost,127.0.0.1` | the real hostnames |
 
 These variables are not required to start `uvicorn src.main:app`:
 
@@ -256,7 +261,8 @@ Generate the four secrets with the command above before setting `ENV_NAME` to `p
 ### 3. Initialize Database
 
 ```bash
-# Run migrations
+# Run migrations. alembic/env.py reads DATABASE_URL from the environment
+# or .env, then sqlite:///./bleujs.db. It does not use a URL baked into alembic.ini.
 alembic upgrade head
 
 # Verify database connection
@@ -273,7 +279,7 @@ python3 -c "from src.database import check_db_connection; print('✅ DB OK' if c
 # If you installed with: pip install bleu-js
 python3 -c "import bleujs; print('✅ Bleu.js', bleujs.__version__)"
 bleu version   # or: bleujs version
-bleu health    # or: bleujs health (requires BLEUJS_API_KEY)
+bleu health    # or: bleujs health (public /health; a key is checked only if one is set)
 ```
 
 ### Test 1b: Import Package (self-host / from source)
@@ -352,7 +358,7 @@ bleu chat "Hello"
 pytest
 ```
 
-Self-hosting the app locally? Add `pip install -e ".[server]"`, copy `.env.example` → `.env`, `alembic upgrade head`, then `uvicorn src.main:app --reload`.
+Self-hosting the app locally? From this clone, `pip install -e ".[server]"` (PyPI `[server]` is dependencies only), copy `.env.example` → `.env`, `alembic upgrade head`, then `python main.py` (127.0.0.1:8000).
 
 ### Scenario 3: Production Deployment
 
@@ -360,11 +366,12 @@ Self-hosting the app locally? Add `pip install -e ".[server]"`, copy `.env.examp
 git clone --branch v1.2.1 https://github.com/HelloblueAI/Bleu.js.git
 cd Bleu.js
 python3 -m venv .venv && source .venv/bin/activate
-pip install -e ".[server]"          # or requirements-all.txt for full stack
+pip install -e ".[server]"          # from this clone; PyPI [server] has no app
 
 cp .env.example .env
 alembic upgrade head
-uvicorn src.main:app --host 0.0.0.0 --port 8000 --workers 4 --log-level info
+python main.py                      # 127.0.0.1:8000 from HOST and PORT
+# uvicorn src.main:app --host 0.0.0.0 --port 8000 --workers 4 --log-level info
 ```
 
 ### Scenario 4: Docker Deployment
@@ -465,7 +472,7 @@ EOF
 ### 2. Initialize Database
 
 ```bash
-# Run migrations
+# Reads DATABASE_URL from the environment or .env (SQLite in .env.example).
 alembic upgrade head
 
 # Verify

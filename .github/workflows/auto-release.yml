@@ -20,7 +20,7 @@ on:
         default: false
         type: boolean
       confirm_version:
-        description: 'Exact proposed version to publish, such as 1.5.178. Required when publish is enabled.'
+        description: 'Exact proposed version to publish, such as 1.5.180 (the version in pyproject.toml). Required when publish is enabled.'
         required: false
         type: string
         default: ''

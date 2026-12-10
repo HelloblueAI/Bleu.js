@@ -8,7 +8,7 @@ on:
       version:
         description: 'Published version to compare, without a leading v'
         required: true
-        default: '1.5.178'
+        default: '1.5.180'
         type: string
 
 permissions:

@@ -70,6 +70,8 @@ setup(
     package_data={
         "": ["models/*", "configs/*", "data/*", "static/*", "templates/*"],
     },
+    # Pip uses pyproject.toml extras (poetry-core). This map is not the
+    # published extra set. There is no PyPI extra named "dev"; use [ci].
     extras_require={
         # API client features
         "api": [

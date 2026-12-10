@@ -52,7 +52,7 @@ These run in the environment where the extra is installed. They are not a descri
 
 **Quantum** (`pip install "bleu-js[quantum]"`): `QuantumFeatureExtractor` in `src/bleujs/quantum.py` encodes input into a Qiskit or PennyLane circuit and returns the resulting feature array. `bleu quantum teleport` runs the circuit in `src/bleujs/teleportation.py` (simulator, or IBM Quantum when `QISKIT_IBM_TOKEN` is set).
 
-**Self-hosted app** (`pip install -e ".[server]"` from a clone): `python main.py` starts `src/main.py`. Copy [`.env.example`](../.env.example) to `.env` and set `SECRET_KEY` and `DATABASE_URL`. See [INSTALLATION.md](INSTALLATION.md) and [SECURITY.md](../SECURITY.md).
+**Self-hosted app** (`pip install -e ".[server]"` from a clone): `python main.py` starts `src/main.py` on `127.0.0.1`. Copy [`.env.example`](../.env.example) to `.env`, then `alembic upgrade head`. `pip install "bleu-js[server]"` from PyPI installs dependencies only; the app is not in the wheel. See [INSTALLATION.md](INSTALLATION.md) and [SECURITY.md](../SECURITY.md).
 
 ## Development
 

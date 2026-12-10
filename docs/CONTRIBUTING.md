@@ -212,7 +212,7 @@ pip install -r requirements-dev.txt  # black, pytest, mypy, etc.
 
 ```bash
 python -c "import bleujs; print(bleujs.__version__)"
-bleu health                        # needs BLEUJS_API_KEY in .env or environment
+bleu health                        # public /health; validates BLEUJS_API_KEY only when set
 pytest                             # after pip install -e ".[ci]" + requirements-dev.txt
 ```
 
