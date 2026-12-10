@@ -133,6 +133,23 @@ class APITokenService(BaseService):
         # Rotate returns safe view; new raw token could be returned once (here we don't for simplicity)
         return APITokenResponse.model_validate(token.to_safe_dict())
 
+    async def get_user_for_token(self, plain_token: str) -> User | None:
+        """Return the owner of an active API token.
+
+        The raw bearer is hashed and matched to ``token_hash``. Unknown values
+        and revoked tokens (``is_active`` other than ``"active"``) return None.
+        Rows have no expiry column, so a stored token does not expire on its own.
+        """
+        if not plain_token:
+            return None
+        token_hash = _hash_token(plain_token)
+        db_token = (
+            self.db.query(APIToken).filter(APIToken.token_hash == token_hash).first()
+        )
+        if db_token is None or db_token.is_active != "active":
+            return None
+        return self.db.query(User).filter(User.id == db_token.user_id).first()
+
     async def validate_token(self, plain_token: str) -> bool:
         """Validate an API token. Compares hash of input to stored hash (constant-time)."""
         token_hash = _hash_token(plain_token)
