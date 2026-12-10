@@ -9,6 +9,7 @@ from datetime import timedelta
 import httpx
 import pytest
 from fastapi import HTTPException
+from sqlalchemy.orm import sessionmaker
 
 from src.models.subscription import Subscription, SubscriptionPlan
 from src.models.user import User
@@ -18,9 +19,11 @@ from src.services.auth_service import (
     _GITHUB_USER_URL,
     AuthService,
     github_noreply_email,
+    is_github_noreply_email,
 )
 
-_REMOVED_USER_FIELDS = ("plan", "is_verified", "trial_end_date")
+# plan and trial_end_date are not User columns. is_verified is a real column.
+_REMOVED_USER_FIELDS = ("plan", "trial_end_date")
 _TOKEN = "github-token"
 
 
@@ -135,6 +138,8 @@ async def test_github_public_email_is_used_without_email_api(db, monkeypatch):
     assert created.email == "public@example.com"
     assert created.full_name == "Public User"
     user = db.query(User).filter(User.email == "public@example.com").one()
+    assert user.github_id == "101"
+    assert user.is_verified is True
     _assert_no_removed_user_fields(user)
     _assert_core_trial(db, user.id)
 
@@ -182,6 +187,8 @@ async def test_github_private_email_uses_primary_verified_address(db, monkeypatc
         db.query(User).filter(User.email == "other-verified@example.com").count() == 0
     )
     user = db.query(User).filter(User.email == "primary-verified@example.com").one()
+    assert user.github_id == "202"
+    assert user.is_verified is True
     _assert_no_removed_user_fields(user)
     _assert_core_trial(db, user.id)
 
@@ -218,6 +225,8 @@ async def test_github_private_email_uses_any_verified_address(db, monkeypatch):
     assert created.email == "fallback-verified@example.com"
     assert created.full_name == "any-verified"
     user = db.query(User).filter(User.email == created.email).one()
+    assert user.github_id == "203"
+    assert user.is_verified is True
     _assert_no_removed_user_fields(user)
     assert (
         db.query(User).filter(User.email == "unverified-primary@example.com").count()
@@ -274,6 +283,8 @@ async def test_github_private_email_falls_back_to_noreply(
     assert created.email == expected
     user = db.query(User).filter(User.email == expected).one()
     assert user.github_username == login
+    assert user.github_id == str(github_id)
+    assert user.is_verified is False
     _assert_no_removed_user_fields(user)
     _assert_core_trial(db, user.id)
     unverified = db.query(User).filter(User.email == "unverified-only@example.com")
@@ -341,6 +352,8 @@ async def test_github_noreply_sign_in_matches_the_account_it_created(db, monkeyp
     assert db.query(User).filter(User.email == expected).count() == 1
     user = db.query(User).filter(User.email == expected).one()
     assert user.github_username == login
+    assert user.github_id == str(github_id)
+    assert user.is_verified is False
     _assert_no_removed_user_fields(user)
 
 
@@ -376,6 +389,7 @@ async def test_github_noreply_does_not_open_a_preregistered_account(db, monkeypa
     assert db.query(User).filter(User.email == email).count() == 1
     saved = db.query(User).filter(User.id == existing.id).one()
     assert saved.github_username is None
+    assert saved.github_id is None
     assert (
         db.query(Subscription).filter(Subscription.user_id == existing.id).count() == 0
     )
@@ -442,4 +456,321 @@ async def test_github_private_email_returning_user_matches_existing_account(
         == subscriptions_before
     )
     user = db.query(User).filter(User.id == existing.id).one()
+    assert user.github_id == "505"
+    assert user.is_verified is False
     _assert_no_removed_user_fields(user)
+
+
+@pytest.mark.asyncio
+async def test_mixed_case_register_then_github_links_same_account(db, monkeypatch):
+    """Register Public@Example.com, then GitHub Public@Example.com is that user."""
+    service = AuthService(db)
+    created = await service.create_user(
+        UserCreate(
+            email="Public@Example.com",
+            password="test-password-1",
+            full_name="Public",
+        ),
+        db,
+    )
+    stored = db.query(User).one()
+    assert stored.email == "public@example.com"
+    assert stored.is_verified is False
+    assert created.id == stored.id
+
+    routes = {
+        _GITHUB_USER_URL: (
+            200,
+            _profile(
+                "public@Example.com",
+                github_id=101,
+                login="public-user",
+                name="Public User",
+            ),
+        )
+    }
+    _install_github(monkeypatch, routes)
+
+    linked = await service.social_auth("github", _TOKEN, db)
+
+    assert linked.id == created.id
+    assert db.query(User).count() == 1
+    saved = db.query(User).one()
+    assert saved.email == "public@example.com"
+    assert saved.github_id == "101"
+    signed_in = await service.authenticate_user(
+        "  PUBLIC@example.com  ", "test-password-1", db
+    )
+    assert signed_in is not None
+    assert signed_in.id == created.id
+
+
+@pytest.mark.asyncio
+async def test_legacy_mixed_case_row_matches_login_and_github(db, monkeypatch):
+    """A stored mixed-case address still matches login and GitHub sign-in."""
+    password = "test-password-1"
+    service = AuthService(db)
+    existing = User(
+        email="Public@Example.com",
+        hashed_password=service.get_password_hash(password),
+        is_active=True,
+    )
+    db.add(existing)
+    db.commit()
+    db.refresh(existing)
+
+    signed_in = await service.authenticate_user("public@example.com", password, db)
+    assert signed_in is not None
+    assert signed_in.id == existing.id
+    assert (
+        await service.authenticate_user("PUBLIC@example.com", "wrong-password", db)
+        is None
+    )
+
+    with pytest.raises(HTTPException) as duplicate:
+        await service.create_user(
+            UserCreate(email="PUBLIC@example.com", password=password),
+            db,
+        )
+    assert duplicate.value.status_code == 400
+    assert db.query(User).count() == 1
+
+    routes = {
+        _GITHUB_USER_URL: (
+            200,
+            _profile(
+                "PUBLIC@EXAMPLE.COM",
+                github_id=303,
+                login="public-user",
+                name="Public User",
+            ),
+        )
+    }
+    _install_github(monkeypatch, routes)
+    linked = await service.social_auth("github", _TOKEN, db)
+
+    assert linked.id == existing.id
+    assert db.query(User).count() == 1
+    saved = db.query(User).filter(User.id == existing.id).one()
+    assert saved.email == "Public@Example.com"
+    assert saved.github_id == "303"
+
+
+@pytest.mark.asyncio
+async def test_register_rejects_uppercase_github_noreply_address(db):
+    """Noreply rejection stays a 400 when the domain and local part are uppercase."""
+    email = github_noreply_email(707, "registered-noreply").upper()
+    service = AuthService(db)
+
+    with pytest.raises(HTTPException) as exc:
+        await service.create_user(
+            UserCreate(email=email, password="test-password-1"),
+            db,
+        )
+
+    assert exc.value.status_code == 400
+    assert db.query(User).count() == 0
+
+
+@pytest.mark.asyncio
+async def test_noreply_then_public_email_keeps_the_same_user(db, monkeypatch):
+    """A later verified email for the same GitHub id does not open a second row."""
+    github_id = 4242
+    login = "later-public"
+    _install_github(
+        monkeypatch,
+        {
+            _GITHUB_USER_URL: (
+                200,
+                _profile(None, github_id=github_id, login=login, name="Later Public"),
+            ),
+            _GITHUB_EMAILS_URL: (200, []),
+        },
+    )
+    service = AuthService(db)
+
+    created = await service.social_auth("github", _TOKEN, db)
+
+    assert is_github_noreply_email(created.email)
+    assert created.is_verified is False
+    stored = db.query(User).one()
+    assert stored.github_id == str(github_id)
+    assert stored.is_verified is False
+
+    _install_github(
+        monkeypatch,
+        {
+            _GITHUB_USER_URL: (
+                200,
+                _profile(
+                    "Public@Example.com",
+                    github_id=github_id,
+                    login=login,
+                    name="Later Public",
+                ),
+            )
+        },
+    )
+    signed_in = await service.social_auth("github", _TOKEN, db)
+
+    assert signed_in.id == created.id
+    assert db.query(User).count() == 1
+    assert db.query(User).filter(User.email == "public@example.com").count() == 0
+    saved = db.query(User).one()
+    assert saved.github_id == str(github_id)
+    assert saved.is_verified is False
+    assert is_github_noreply_email(saved.email)
+
+
+@pytest.mark.asyncio
+async def test_legacy_noreply_row_links_by_github_username(db, monkeypatch):
+    """A pre-github_id noreply row is owned by github_username, then stores the id."""
+    github_id = 5150
+    login = "legacy-noreply"
+    email = github_noreply_email(github_id, login)
+    existing = User(
+        email=email,
+        full_name="Legacy",
+        hashed_password="already-hashed",
+        is_active=True,
+        github_username=login,
+    )
+    db.add(existing)
+    db.commit()
+    db.refresh(existing)
+    _install_github(
+        monkeypatch,
+        {
+            _GITHUB_USER_URL: (
+                200,
+                _profile(None, github_id=github_id, login=login, name="Legacy"),
+            ),
+            _GITHUB_EMAILS_URL: (200, []),
+        },
+    )
+    service = AuthService(db)
+
+    signed_in = await service.social_auth("github", _TOKEN, db)
+
+    assert signed_in.id == existing.id
+    assert db.query(User).count() == 1
+    saved = db.query(User).filter(User.id == existing.id).one()
+    assert saved.github_id == str(github_id)
+    assert saved.github_username == login
+
+
+@pytest.mark.asyncio
+async def test_github_id_conflict_returns_409(db, monkeypatch):
+    """Email match does not take over an account linked to another GitHub id."""
+    existing = User(
+        email="public@example.com",
+        full_name="Already Linked",
+        hashed_password="not-used",
+        is_active=True,
+        github_id="111",
+    )
+    db.add(existing)
+    db.commit()
+    db.refresh(existing)
+    _install_github(
+        monkeypatch,
+        {
+            _GITHUB_USER_URL: (
+                200,
+                _profile(
+                    "Public@Example.com",
+                    github_id=222,
+                    login="other-user",
+                    name="Other",
+                ),
+            )
+        },
+    )
+    service = AuthService(db)
+
+    with pytest.raises(HTTPException) as exc:
+        await service.social_auth("github", _TOKEN, db)
+
+    assert exc.value.status_code == 409
+    assert exc.value.detail == "Email is already linked to a different GitHub account"
+    assert db.query(User).count() == 1
+    saved = db.query(User).filter(User.id == existing.id).one()
+    assert saved.github_id == "111"
+
+
+@pytest.mark.asyncio
+async def test_colliding_emails_are_not_merged(db, monkeypatch):
+    """Two rows that differ only by case are not signed into or combined."""
+    password = "test-password-1"
+    service = AuthService(db)
+    db.add_all(
+        [
+            User(
+                email="Public@Example.com",
+                hashed_password=service.get_password_hash(password),
+                is_active=True,
+            ),
+            User(
+                email="public@example.com",
+                hashed_password=service.get_password_hash(password),
+                is_active=True,
+            ),
+        ]
+    )
+    db.commit()
+    assert await service.authenticate_user("public@example.com", password, db) is None
+
+    _install_github(
+        monkeypatch,
+        {
+            _GITHUB_USER_URL: (
+                200,
+                _profile(
+                    "Public@Example.com",
+                    github_id=777,
+                    login="either",
+                    name="Either",
+                ),
+            )
+        },
+    )
+    with pytest.raises(HTTPException) as exc:
+        await service.social_auth("github", _TOKEN, db)
+
+    assert exc.value.status_code == 409
+    assert exc.value.detail == "Email matches more than one account"
+    rows = db.query(User).order_by(User.email).all()
+    assert len(rows) == 2
+    assert {row.github_id for row in rows} == {None}
+    assert {row.email for row in rows} == {"Public@Example.com", "public@example.com"}
+
+
+@pytest.mark.asyncio
+async def test_verify_email_persists_across_a_fresh_session(db):
+    """verify_email writes is_verified, and a new session still sees it."""
+    service = AuthService(db)
+    created = await service.create_user(
+        UserCreate(email="Verify@Example.com", password="test-password-1"),
+        db,
+    )
+    assert created.is_verified is False
+    stored = db.query(User).one()
+    assert stored.email == "verify@example.com"
+    assert stored.is_verified is False
+    token = service.create_access_token(
+        data={"sub": "Verify@Example.com"},
+        expires_delta=timedelta(hours=1),
+    )
+
+    assert await service.verify_email(token, db) is True
+
+    db.expire_all()
+    reloaded = db.query(User).filter(User.id == stored.id).one()
+    assert reloaded.is_verified is True
+    fresh = sessionmaker(bind=db.get_bind())()
+    try:
+        again = fresh.query(User).filter(User.id == stored.id).one()
+        assert again.is_verified is True
+        assert again.email == "verify@example.com"
+    finally:
+        fresh.close()
