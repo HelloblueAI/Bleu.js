@@ -4,7 +4,7 @@ Bleu operations module.
 This module provides operational capabilities for Bleu.js.
 """
 
-__version__ = "1.1.7"
+__version__ = "1.5.181"
 
 from .process_optimizer import OptimizationConstraints, ProcessMetrics, ProcessOptimizer
 from .resource_optimizer import ResourceConstraints, ResourceMetrics, ResourceOptimizer
