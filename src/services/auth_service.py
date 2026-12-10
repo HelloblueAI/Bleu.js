@@ -1,9 +1,10 @@
 import logging
 import secrets
 import smtplib
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
 from email.mime.text import MIMEText
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 import jwt
@@ -20,7 +21,7 @@ from src.database import get_db
 from src.models.subscription import PlanType, Subscription, SubscriptionPlan
 from src.models.user import User
 from src.schemas.user import UserCreate, UserResponse
-from src.services.api_token_service import APITokenService
+from src.services.api_token_service import _FAILURE_EXPIRED, APITokenService
 from src.utils.base_classes import BaseService
 
 logger = logging.getLogger(__name__)
@@ -305,6 +306,37 @@ pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
 
 
+def inactive_user_exception() -> HTTPException:
+    """401 for an account that is not allowed to authenticate.
+
+    ``AuthMiddleware`` and ``APIService.validate_api_key`` already reject an
+    inactive account with 401. The password, JWT, or API token identified a
+    row, but that credential is not usable. 403 in this API means an
+    authenticated caller lacks a resource, such as a subscription or
+    permission to manage other tokens. FastAPI's tutorial uses 400 for
+    "Inactive user"; this repo's auth code uses 401 and that detail.
+    """
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Inactive user",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+@dataclass(frozen=True)
+class AuthContext:
+    """User resolved from a bearer, plus which kind of credential it was.
+
+    ``credential_type`` is ``jwt`` for a login access token and ``api_token``
+    for a ``bleujs_`` key. ``api_token_id`` is set only for an API token, so
+    that token can revoke itself without a login session.
+    """
+
+    user: UserResponse
+    credential_type: Literal["jwt", "api_token"]
+    api_token_id: str | None = None
+
+
 def _is_compact_jwt(token: str) -> bool:
     """True for a compact JWT (header.payload.signature).
 
@@ -389,8 +421,14 @@ class AuthService(BaseService):
             return None
         return self.db.query(User).filter(User.id == user_id).first()
 
-    async def get_current_user(self, token: str | None = None) -> UserResponse:
-        """Get the current user from a JWT access token or an API token."""
+    async def resolve_bearer(self, token: str | None) -> AuthContext:
+        """Resolve a JWT or API token and reject inactive accounts.
+
+        Expired API tokens are 401 ``Token has expired``. A missing, revoked,
+        or invalid bearer is 401 ``Could not validate credentials``. An
+        identified account with ``is_active`` false is 401 ``Inactive user``
+        for both credential types.
+        """
         credentials_exception = HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Could not validate credentials",
@@ -400,11 +438,34 @@ class AuthService(BaseService):
             raise credentials_exception
         if _is_compact_jwt(token):
             user = self._user_from_jwt(token)
-        else:
-            user = await APITokenService(self.db).get_user_for_token(token)
-        if user is None:
+            if user is None:
+                raise credentials_exception
+            if not user.is_active:
+                raise inactive_user_exception()
+            return AuthContext(
+                user=UserResponse.model_validate(user.to_response_dict()),
+                credential_type="jwt",
+            )
+        resolution = await APITokenService(self.db).resolve_api_token(token)
+        if resolution.failure == _FAILURE_EXPIRED:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Token has expired",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        if resolution.user is None or resolution.failure is not None:
             raise credentials_exception
-        return UserResponse.model_validate(user.to_response_dict())
+        if not resolution.user.is_active:
+            raise inactive_user_exception()
+        return AuthContext(
+            user=UserResponse.model_validate(resolution.user.to_response_dict()),
+            credential_type="api_token",
+            api_token_id=resolution.token_id,
+        )
+
+    async def get_current_user(self, token: str | None = None) -> UserResponse:
+        """Get the current user from a JWT access token or an API token."""
+        return (await self.resolve_bearer(token)).user
 
     async def create_user(self, user: UserCreate, db: Session) -> UserResponse:
         """Create a new user with a subscription on a seeded local plan."""
@@ -694,6 +755,19 @@ class AuthService(BaseService):
         return {"status": "authenticated", "service": "auth"}
 
 
+async def get_auth_context_dep(
+    token: str = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+) -> AuthContext:
+    """Resolve the bearer to a user and the credential type.
+
+    Use ``Depends(get_auth_context_dep)`` when a route must tell a login
+    session from an API token. Inactive users and expired API tokens are
+    rejected here, before the route runs.
+    """
+    return await AuthService(db).resolve_bearer(token)
+
+
 async def get_current_user_dep(
     token: str = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
@@ -703,6 +777,32 @@ async def get_current_user_dep(
     Use ``Depends(get_current_user_dep)`` and do not call this function.
     Calling it used to return the unbound method, so routes saw a function
     and crashed with ``'function' object has no attribute 'id'``.
-    A missing, revoked, or invalid token is HTTP 401.
+    A missing, revoked, expired, or invalid token is HTTP 401. An inactive
+    account is HTTP 401 for both credential types.
     """
-    return await AuthService(db).get_current_user(token)
+    return (await AuthService(db).resolve_bearer(token)).user
+
+
+def require_jwt_session(action: str):
+    """Dependency that rejects API-token bearers with 403.
+
+    The CLI and SDK send API tokens to inference routes such as ``/models``
+    and ``/chat``. Those routes keep using ``get_current_user_dep``. Token
+    management that mints or replaces a credential uses this dependency so
+    an API token cannot create another token.
+    """
+
+    async def _require_jwt(
+        ctx: AuthContext = Depends(get_auth_context_dep),
+    ) -> AuthContext:
+        if ctx.credential_type != "jwt":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    f"{action} requires a login session. "
+                    "API tokens cannot manage credentials."
+                ),
+            )
+        return ctx
+
+    return _require_jwt

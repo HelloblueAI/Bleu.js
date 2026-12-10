@@ -153,7 +153,8 @@ def test_alembic_upgrade_existing_schema_skips_email_collisions(tmp_path):
     }
     assert set(verified.values()) == {0}
     assert set(github_ids.values()) == {None}
-    assert version == "0002_github_verified"
+    # Head is the expiry revision. It no-ops when api_tokens is absent.
+    assert version == "0003_api_token_expiry"
     columns = _user_columns(db_path)
     assert columns["github_id"]["notnull"] == 0
     assert columns["is_verified"]["notnull"] == 1
@@ -161,15 +162,64 @@ def test_alembic_upgrade_existing_schema_skips_email_collisions(tmp_path):
 
 
 def test_alembic_downgrade_drops_identity_columns(tmp_path):
-    """Downgrade removes github_id and is_verified from a database at head."""
+    """Downgrade to the initial revision removes github_id and is_verified.
+
+    Head is 0003_api_token_expiry, so one step back would only drop
+    expires_at. This targets 0001_self_host.
+    """
     db_path = tmp_path / "downgrade.db"
     upgraded = _run_alembic(db_path, "upgrade", "head")
     assert upgraded.returncode == 0, upgraded.stdout + upgraded.stderr
-    downgraded = _run_alembic(db_path, "downgrade", "-1")
+    downgraded = _run_alembic(db_path, "downgrade", "0001_self_host")
     assert downgraded.returncode == 0, downgraded.stdout + downgraded.stderr
     columns = _user_columns(db_path)
     assert "github_id" not in columns
     assert "is_verified" not in columns
+
+
+def _api_token_columns(db_path: Path) -> dict[str, sqlite3.Row]:
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute("PRAGMA table_info(api_tokens)").fetchall()
+    return {row["name"]: row for row in rows}
+
+
+def test_alembic_api_token_expiry_upgrade_and_downgrade(tmp_path):
+    """expires_at is nullable, drops on downgrade, and comes back on upgrade.
+
+    A fresh database already has the column from create_all. Downgrade one
+    step removes it and stays on 0002. Upgrade then adds it, which is the
+    path for a database created before the column existed. NULL is accepted.
+    """
+    db_path = tmp_path / "expiry.db"
+    upgraded = _run_alembic(db_path, "upgrade", "head")
+    assert upgraded.returncode == 0, upgraded.stdout + upgraded.stderr
+    assert _api_token_columns(db_path)["expires_at"]["notnull"] == 0
+    with sqlite3.connect(db_path) as conn:
+        version = conn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
+    assert version == "0003_api_token_expiry"
+
+    downgraded = _run_alembic(db_path, "downgrade", "-1")
+    assert downgraded.returncode == 0, downgraded.stdout + downgraded.stderr
+    assert "expires_at" not in _api_token_columns(db_path)
+    with sqlite3.connect(db_path) as conn:
+        version = conn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
+        user_columns = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
+    assert version == "0002_github_verified"
+    assert {"github_id", "is_verified"} <= user_columns
+
+    again = _run_alembic(db_path, "upgrade", "head")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert _api_token_columns(db_path)["expires_at"]["notnull"] == 0
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO api_tokens (id, user_id, name, token_hash, expires_at) "
+            "VALUES ('legacy', 'user', 'old', 'hash-legacy', NULL)"
+        )
+        stored = conn.execute(
+            "SELECT expires_at FROM api_tokens WHERE id = 'legacy'"
+        ).fetchone()[0]
+    assert stored is None
 
 
 def test_health_models_chat_and_register(client):

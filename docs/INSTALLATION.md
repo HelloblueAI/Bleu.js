@@ -243,6 +243,7 @@ The names below are the ones in [`.env.example`](../.env.example). Secret handli
 | `JWT_ALGORITHM` | JWT signing algorithm. | `HS256` | `HS256` |
 | `JWT_ACCESS_TOKEN_EXPIRE_MINUTES` | Access-token lifetime, in minutes. | `30` | set for the deployment |
 | `JWT_REFRESH_TOKEN_EXPIRE_DAYS` | Refresh-token lifetime, in days. | `7` | set for the deployment |
+| `API_TOKEN_EXPIRE_DAYS` | Lifetime of a newly created API token, in days. `POST /api/v1/tokens` may send a shorter `expires_in_days`; a longer value is rejected. Rows with `expires_at` NULL were stored before this column and do not expire. | `90` | set for the deployment |
 | `CORS_ORIGINS` | Browser origins allowed to call the app. | `http://localhost:3000,http://127.0.0.1:3000` | the real site origins |
 | `ALLOWED_HOSTS` | Hostnames the app accepts. Comma-separated or a JSON list. | `localhost,127.0.0.1` | the real hostnames |
 

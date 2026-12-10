@@ -109,6 +109,9 @@ Before a release, run that script, then the steps in [RELEASE_CHECKLIST.md](RELE
 Recorded so it is not lost from the public policy. Re-check the code before treating any line as current:
 
 - API tokens stored as a SHA-256 hash; raw token returned once; list views use `token_prefix`
+- New API tokens expire after `API_TOKEN_EXPIRE_DAYS` (default 90). `POST /api/v1/tokens` may request fewer days; a longer `expires_in_days` is rejected. `expires_at` NULL (rows from before the column) does not expire
+- Deactivated users (`is_active` false) are rejected with 401 `Inactive user` on login and on every route that uses the bearer dependency, for both JWTs and API tokens
+- Creating, rotating, or revoking another API token requires a login JWT. An API token may revoke only itself. Inference calls such as `/models` and `/chat` still accept API tokens
 - Passwords hashed with bcrypt via passlib
 - JWT verification uses an explicit algorithm list
 - Production and staging reject default or weak `SECRET_KEY` and `JWT_SECRET_KEY`

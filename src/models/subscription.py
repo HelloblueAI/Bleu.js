@@ -41,6 +41,9 @@ class APIToken(Base):
     )  # SHA-256 of raw token
     token_prefix = Column(String(20), nullable=True)  # e.g. "...abc1" for display only
     is_active = Column(String(10), default="active")
+    # NULL means the row predates expiry and does not expire on its own.
+    # New tokens always store a timezone-aware timestamp.
+    expires_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -59,6 +62,7 @@ class APIToken(Base):
             "token_hash": self.token_hash,
             "token_prefix": self.token_prefix or "****",
             "is_active": self.is_active,
+            "expires_at": self.expires_at.isoformat() if self.expires_at else None,
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
         }
@@ -71,6 +75,7 @@ class APIToken(Base):
             "name": self.name,
             "token_prefix": self.token_prefix or "****",
             "is_active": self.is_active,
+            "expires_at": self.expires_at,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
@@ -84,6 +89,7 @@ class APIToken(Base):
             token=raw_token,
             token_prefix=self.token_prefix or "****",
             is_active=self.is_active,
+            expires_at=self.expires_at,
             created_at=self.created_at,
             updated_at=self.updated_at,
         )
@@ -191,9 +197,15 @@ class APITokenBase(BaseModel):
 
 
 class APITokenCreate(APITokenBase):
-    """API token creation model."""
+    """API token creation model.
 
-    pass
+    ``expires_in_days`` overrides ``API_TOKEN_EXPIRE_DAYS`` when it is shorter.
+    A longer value is rejected. Omitted values use the setting. New tokens
+    always store ``expires_at``; null is reserved for rows created before the
+    column existed.
+    """
+
+    expires_in_days: int | None = None
 
 
 class APITokenUpdate(BaseModel):
@@ -212,6 +224,7 @@ class APITokenResponse(APITokenBase):
     user_id: str
     token_prefix: str
     is_active: str
+    expires_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -226,6 +239,7 @@ class APITokenCreateResponse(APITokenBase):
     token: str
     token_prefix: str
     is_active: str
+    expires_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
 
