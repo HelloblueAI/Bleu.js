@@ -14,6 +14,7 @@
 - Install docs describe the published extras. The README notes confirmed UW Bothell GPU access for student projects. (#400, #402)
 
 ### Security
+- **CLI config:** `bleu config set` writes `~/.bleujs/config.json` atomically with owner-only mode `0600` and creates `~/.bleujs` as `0700`. Saving tightens an existing group- or world-readable config file and directory. Reading an API key from a group- or world-readable config file warns once and does not print the key. (#408)
 - The security scan fails on actionable Safety findings and on pip-audit vulnerabilities. The Ray CVE-2023-48022 ignore is limited to optional local and CI extras, and an expired ignore stops suppressing findings. (#398, #399, #401)
 
 ## [v1.5.180] - 2026-12-07
@@ -77,9 +78,6 @@
 
 
 ## Unreleased
-
-### Security
-- **CLI config permissions:** `bleu config set` writes `~/.bleujs/config.json` atomically with owner-only mode `0600` and creates `~/.bleujs` as `0700`. Saving also tightens an existing group- or world-readable config file and directory. Reading an API key from a group- or world-readable config file warns once and does not print the key. The save command does not emit that warning, because it tightens the file.
 
 ### Performance
 - **`process_optimizer`:** Pre-compute duration mean in bottleneck detection (O(n) vs O(n²)); cache critical path and analysis results; replace exponential `all_simple_paths` with topological parallel groups; RL early stopping; direct tensor state encoding; CPU-aware `ThreadPoolExecutor` and `differential_evolution` workers.
