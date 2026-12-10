@@ -1,7 +1,7 @@
 """Bearer auth for API tokens created by POST /api/v1/tokens.
 
 The CLI sends that key as ``Authorization: Bearer`` to ``GET /api/v1/models``
-and the other inference routes. It does not create or revoke tokens.
+and the other inference routes. It does not list, create, or revoke tokens.
 Revocation sets ``is_active`` to ``inactive``. New tokens store
 ``expires_at``. NULL ``expires_at`` is a legacy row and stays valid.
 Expired and wrongly signed JWTs stay rejected. Inactive users are rejected
@@ -300,8 +300,8 @@ def test_api_token_ttl_setting_and_requested_expiry(client: TestClient, monkeypa
     assert _token_ids(client, account["jwt_headers"]) == existing
 
 
-def test_api_token_cannot_create_or_revoke_other_tokens(client: TestClient):
-    """API tokens cannot mint credentials or revoke a different token.
+def test_api_token_cannot_list_create_or_revoke_other_tokens(client: TestClient):
+    """API tokens cannot list, mint, or revoke a different token.
 
     A login JWT can. The token in use can still revoke itself. The CLI only
     sends the key to inference routes, so this does not change those calls.
@@ -312,7 +312,11 @@ def test_api_token_cannot_create_or_revoke_other_tokens(client: TestClient):
     before = _token_ids(client, account["jwt_headers"])
 
     listed = client.get("/api/v1/tokens", headers=api_token["headers"])
-    assert listed.status_code == 200, listed.text
+    assert listed.status_code == 403, listed.text
+    assert listed.json()["detail"] == (
+        "Listing API tokens requires a login session. "
+        "API tokens cannot manage credentials."
+    )
 
     created = client.post(
         "/api/v1/tokens",
@@ -352,3 +356,106 @@ def test_api_token_cannot_create_or_revoke_other_tokens(client: TestClient):
     assert self_revoked.status_code == 200, self_revoked.text
     assert self_revoked.json()["is_active"] == "inactive"
     assert client.get("/api/v1/me", headers=api_token["headers"]).status_code == 401
+
+
+def test_jwt_lists_tokens_api_token_does_not(client: TestClient):
+    """GET /api/v1/tokens requires the same login session as create and rotate."""
+    account = _register_and_login(client)
+    api_token = _mint_api_token(client, account["jwt_headers"])
+
+    listed = client.get("/api/v1/tokens", headers=account["jwt_headers"])
+    assert listed.status_code == 200, listed.text
+    body = listed.json()
+    assert len(body) == 1
+    assert body[0]["id"] == api_token["id"]
+    assert "token" not in body[0]
+    assert body[0]["token_prefix"]
+
+    denied = client.get("/api/v1/tokens", headers=api_token["headers"])
+    assert denied.status_code == 403, denied.text
+    assert denied.json()["detail"] == (
+        "Listing API tokens requires a login session. "
+        "API tokens cannot manage credentials."
+    )
+    assert client.get("/api/v1/me", headers=api_token["headers"]).status_code == 200
+
+
+def test_expires_in_days_rejects_coercion_and_keeps_cap(
+    client: TestClient, db: Session
+):
+    """Strict ints from 1 through the 90-day cap work. Coerced values do not.
+
+    Omitted and null use API_TOKEN_EXPIRE_DAYS. Bool, numeric strings, floats,
+    and non-numeric strings are HTTP 400 and insert no row. 0, -5, and 91
+    stay 400. A missing name is still 422.
+    """
+    assert app_settings.API_TOKEN_EXPIRE_DAYS == 90
+    account = _register_and_login(client)
+
+    before = datetime.now(timezone.utc)
+    omitted = client.post(
+        "/api/v1/tokens",
+        json={"name": "omitted"},
+        headers=account["jwt_headers"],
+    )
+    assert omitted.status_code == 200, omitted.text
+    _assert_about_days(omitted.json()["expires_at"], 90, before)
+
+    before = datetime.now(timezone.utc)
+    explicit_null = client.post(
+        "/api/v1/tokens",
+        json={"name": "null-days", "expires_in_days": None},
+        headers=account["jwt_headers"],
+    )
+    assert explicit_null.status_code == 200, explicit_null.text
+    _assert_about_days(explicit_null.json()["expires_at"], 90, before)
+
+    before = datetime.now(timezone.utc)
+    at_cap = client.post(
+        "/api/v1/tokens",
+        json={"name": "cap", "expires_in_days": 90},
+        headers=account["jwt_headers"],
+    )
+    assert at_cap.status_code == 200, at_cap.text
+    _assert_about_days(at_cap.json()["expires_at"], 90, before)
+
+    before = datetime.now(timezone.utc)
+    one_day = client.post(
+        "/api/v1/tokens",
+        json={"name": "one-day", "expires_in_days": 1},
+        headers=account["jwt_headers"],
+    )
+    assert one_day.status_code == 200, one_day.text
+    _assert_about_days(one_day.json()["expires_at"], 1, before)
+
+    existing = _token_ids(client, account["jwt_headers"])
+    stored = db.query(APIToken).filter(APIToken.user_id == account["user_id"]).count()
+    rejected = (
+        ({"name": "bool", "expires_in_days": True}, "positive integer"),
+        ({"name": "numeric-str", "expires_in_days": "7"}, "positive integer"),
+        ({"name": "float", "expires_in_days": 1.5}, "positive integer"),
+        ({"name": "text", "expires_in_days": "abc"}, "positive integer"),
+        ({"name": "zero", "expires_in_days": 0}, "positive integer"),
+        ({"name": "negative", "expires_in_days": -5}, "positive integer"),
+        ({"name": "over-cap", "expires_in_days": 91}, "cannot exceed 90"),
+    )
+    for payload, detail in rejected:
+        response = client.post(
+            "/api/v1/tokens",
+            json=payload,
+            headers=account["jwt_headers"],
+        )
+        assert response.status_code == 400, response.text
+        assert detail in response.json()["detail"]
+    assert _token_ids(client, account["jwt_headers"]) == existing
+    assert (
+        db.query(APIToken).filter(APIToken.user_id == account["user_id"]).count()
+        == stored
+    )
+
+    missing_name = client.post(
+        "/api/v1/tokens",
+        json={"expires_in_days": 7},
+        headers=account["jwt_headers"],
+    )
+    assert missing_name.status_code == 422, missing_name.text

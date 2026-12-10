@@ -4,7 +4,8 @@ import uuid
 from datetime import datetime
 from enum import Enum
 
-from pydantic import BaseModel, ConfigDict
+from fastapi import HTTPException, status
+from pydantic import BaseModel, ConfigDict, field_validator
 from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import relationship
 
@@ -196,6 +197,9 @@ class APITokenBase(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+_EXPIRES_IN_DAYS_TYPE_DETAIL = "expires_in_days must be a positive integer"
+
+
 class APITokenCreate(APITokenBase):
     """API token creation model.
 
@@ -203,9 +207,26 @@ class APITokenCreate(APITokenBase):
     A longer value is rejected. Omitted values use the setting. New tokens
     always store ``expires_at``; null is reserved for rows created before the
     column existed.
+
+    The field is a strict integer. JSON ``true``, numeric strings, and floats
+    are rejected here with HTTP 400 so Pydantic cannot coerce them into an
+    int before the service applies the 1..cap range check.
     """
 
     expires_in_days: int | None = None
+
+    @field_validator("expires_in_days", mode="before")
+    @classmethod
+    def expires_in_days_must_be_strict_int(cls, value: object) -> int | None:
+        """Keep only a real int or null. ``bool`` is an ``int`` subclass."""
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=_EXPIRES_IN_DAYS_TYPE_DETAIL,
+            )
+        return value
 
 
 class APITokenUpdate(BaseModel):
