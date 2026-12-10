@@ -129,6 +129,20 @@ def test_health_models_chat_and_register(client):
     )
     assert unknown.status_code == 400, unknown.text
 
+    privileged = client.post(
+        "/api/v1/register",
+        json={
+            "email": "admin-wannabe@example.com",
+            "password": password,
+            "is_admin": True,
+            "is_superuser": True,
+        },
+    )
+    assert privileged.status_code == 200, privileged.text
+    privileged_body = privileged.json()
+    assert privileged_body["is_admin"] is False
+    assert privileged_body["is_superuser"] is False
+
     token = client.post(
         "/api/v1/token",
         data={"username": email, "password": password},

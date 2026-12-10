@@ -203,8 +203,10 @@ class AuthService(BaseService):
             hashed_password=hashed_password,
             full_name=user.full_name,
             is_active=user.is_active,
-            is_superuser=user.is_superuser,
-            is_admin=user.is_admin,
+            # Public registration cannot grant privileges. UserCreate inherits
+            # these fields from UserBase, and the defaults on the model are false.
+            is_superuser=False,
+            is_admin=False,
         )
         db.add(db_user)
         db.flush()
