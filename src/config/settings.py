@@ -130,6 +130,10 @@ class Settings(BaseSettings):
     JWT_REFRESH_TOKEN_EXPIRE_DAYS: int = Field(
         default=7, alias="JWT_REFRESH_TOKEN_EXPIRE_DAYS"
     )
+    # Lifetime of a newly created API token. POST /api/v1/tokens may request
+    # fewer days, not more. Rows with expires_at NULL predate this column and
+    # stay valid until revoked.
+    API_TOKEN_EXPIRE_DAYS: int = Field(default=90, alias="API_TOKEN_EXPIRE_DAYS", ge=1)
 
     # Encryption settings
     ENCRYPTION_KEY: str = Field(

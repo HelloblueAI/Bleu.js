@@ -3,9 +3,13 @@ from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 
 from src.database import get_db
-from src.models.user import Token
+from src.models.user import Token, User
 from src.schemas.user import UserCreate, UserResponse
-from src.services.auth_service import AuthService, get_current_user_dep
+from src.services.auth_service import (
+    AuthService,
+    get_current_user_dep,
+    inactive_user_exception,
+)
 
 router = APIRouter()
 
@@ -32,6 +36,8 @@ async def login(
             detail="Incorrect username or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    if not user.is_active:
+        raise inactive_user_exception()
 
     access_token = auth_service.create_access_token(data={"sub": str(user.id)})
     return {"access_token": access_token, "token_type": "bearer"}
@@ -49,5 +55,19 @@ async def refresh_token(token: str, db: Session = Depends(get_db)):
     auth_service = AuthService(db)
     payload = await auth_service.verify_refresh_token(token)
     # sub is user id (UUID string) for access/refresh tokens
-    access_token = auth_service.create_access_token(data={"sub": payload["sub"]})
+    user_id = payload.get("sub")
+    user = (
+        db.query(User).filter(User.id == user_id).first()
+        if isinstance(user_id, str)
+        else None
+    )
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if not user.is_active:
+        raise inactive_user_exception()
+    access_token = auth_service.create_access_token(data={"sub": str(user.id)})
     return {"access_token": access_token, "token_type": "bearer"}

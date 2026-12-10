@@ -1,6 +1,6 @@
 from typing import List
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from src.database import get_db
@@ -9,15 +9,19 @@ from src.models.subscription import (
     APITokenCreateResponse,
     APITokenResponse,
 )
-from src.schemas.user import UserResponse
 from src.services.api_token_service import APITokenService
-from src.services.auth_service import AuthService, get_current_user_dep, oauth2_scheme
+from src.services.auth_service import (
+    AuthContext,
+    get_auth_context_dep,
+    require_jwt_session,
+)
 
 router = APIRouter()
 
-
-def get_auth_service(db: Session = Depends(get_db)) -> AuthService:
-    return AuthService(db)
+_REVOKE_OTHER_DENIED = (
+    "Revoking another API token requires a login session. "
+    "API tokens can revoke only themselves."
+)
 
 
 def get_token_service(db: Session = Depends(get_db)) -> APITokenService:
@@ -27,41 +31,48 @@ def get_token_service(db: Session = Depends(get_db)) -> APITokenService:
 @router.post("/tokens", response_model=APITokenCreateResponse)
 async def create_token(
     token_data: APITokenCreate,
+    ctx: AuthContext = Depends(require_jwt_session("Creating API tokens")),
+    token_service: APITokenService = Depends(get_token_service),
     db: Session = Depends(get_db),
-    token: str = Depends(oauth2_scheme),
 ) -> APITokenCreateResponse:
-    """Create a new API token. The raw token is returned only once; store it securely."""
-    auth_service = AuthService(db)
-    token_service = APITokenService(db)
-    current_user = await auth_service.get_current_user(token)
-    result = await token_service.create_token(current_user, token_data)
+    """Create a new API token. The raw token is returned only once; store it securely.
+
+    An API token cannot call this route. The CLI and SDK authenticate API
+    calls with a token; they do not create tokens.
+    """
+    result = await token_service.create_token(ctx.user, token_data)
     db.commit()
     return result
 
 
 @router.get("/tokens", response_model=List[APITokenResponse])
 async def get_tokens(
-    db: Session = Depends(get_db),
-    token: str = Depends(oauth2_scheme),
+    ctx: AuthContext = Depends(get_auth_context_dep),
+    token_service: APITokenService = Depends(get_token_service),
 ) -> List[APITokenResponse]:
     """Get all API tokens for the current user."""
-    auth_service = AuthService(db)
-    current_user = await auth_service.get_current_user(token)
-    token_service = APITokenService(db)
-    return await token_service.get_user_tokens(current_user)
+    return await token_service.get_user_tokens(ctx.user)
 
 
 @router.post("/tokens/{token_id}/revoke", response_model=APITokenResponse)
 async def revoke_token(
     token_id: str,
+    ctx: AuthContext = Depends(get_auth_context_dep),
+    token_service: APITokenService = Depends(get_token_service),
     db: Session = Depends(get_db),
-    token: str = Depends(oauth2_scheme),
 ) -> APITokenResponse:
-    """Revoke an API token."""
-    auth_service = AuthService(db)
-    token_service = APITokenService(db)
-    current_user = await auth_service.get_current_user(token)
-    result = await token_service.revoke_token(token_id, current_user)
+    """Revoke an API token.
+
+    A login session can revoke any of that user's tokens. An API token can
+    revoke only itself, so a leaked key can be retired without letting it
+    disable the owner's other keys.
+    """
+    if ctx.credential_type != "jwt" and ctx.api_token_id != token_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=_REVOKE_OTHER_DENIED,
+        )
+    result = await token_service.revoke_token(token_id, ctx.user)
     db.commit()
     return result
 
@@ -69,13 +80,15 @@ async def revoke_token(
 @router.post("/tokens/{token_id}/rotate", response_model=APITokenResponse)
 async def rotate_token(
     token_id: str,
+    ctx: AuthContext = Depends(require_jwt_session("Rotating API tokens")),
+    token_service: APITokenService = Depends(get_token_service),
     db: Session = Depends(get_db),
-    token: str = Depends(oauth2_scheme),
 ) -> APITokenResponse:
-    """Rotate (regenerate) an API token."""
-    auth_service = AuthService(db)
-    token_service = APITokenService(db)
-    current_user = await auth_service.get_current_user(token)
-    result = await token_service.rotate_token(token_id, current_user)
+    """Rotate (regenerate) an API token.
+
+    Rotation replaces the secret, so it requires a login session. An API
+    token cannot rotate itself or any other token.
+    """
+    result = await token_service.rotate_token(token_id, ctx.user)
     db.commit()
     return result

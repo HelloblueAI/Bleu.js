@@ -1,14 +1,13 @@
 import hashlib
-import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
-from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from src.config.settings import settings as app_settings
 from src.main import app
 from src.models.subscription import (
     APIToken,
@@ -338,9 +337,27 @@ async def test_create_multiple_tokens(services: dict, test_user: User):
 
 
 @pytest.mark.asyncio
-async def test_token_expiration(services: dict, test_user: User):
-    """Test token expiration."""
-    token_data = APITokenCreate(name="Expiring Token")
-
-    token = await services["api_token_service"].create_token(test_user, token_data)
+async def test_token_expiration(services: dict, test_user: User, monkeypatch):
+    """New tokens store expires_at from the TTL. Over the cap is rejected."""
+    monkeypatch.setattr(app_settings, "API_TOKEN_EXPIRE_DAYS", 10)
+    before = datetime.now(timezone.utc)
+    token = await services["api_token_service"].create_token(
+        test_user, APITokenCreate(name="Expiring Token")
+    )
     assert token.name == "Expiring Token"
+    assert token.expires_at is not None
+    expires = token.expires_at
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    delta = expires - before
+    assert (
+        timedelta(days=10) - timedelta(seconds=5)
+        <= delta
+        <= timedelta(days=10, minutes=2)
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await services["api_token_service"].create_token(
+            test_user, APITokenCreate(name="Too long", expires_in_days=11)
+        )
+    assert exc_info.value.status_code == 400
