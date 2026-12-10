@@ -106,6 +106,41 @@ def github_noreply_email(user_id: object, login: object) -> str:
     return f"{user_id}+{login.strip()}@{_GITHUB_NOREPLY_DOMAIN}"
 
 
+def is_github_noreply_email(email: object) -> bool:
+    """True for ``*@users.noreply.github.com``, which GitHub does not deliver."""
+    if not isinstance(email, str) or "@" not in email:
+        return False
+    local, _, domain = email.rpartition("@")
+    return bool(local.strip()) and domain.lower() == _GITHUB_NOREPLY_DOMAIN
+
+
+def _github_emails_definitively_unavailable(response: httpx.Response) -> bool:
+    """True when this token cannot read a verified address.
+
+    Missing ``user:email`` scope is 401, 403, or 404. A 403 that is only a
+    rate limit is not definitive: treating it as "no email" would mint a
+    second account. Transport errors and other status codes are handled by
+    the caller and must not fall through to the noreply address.
+    """
+    if response.status_code in (401, 404):
+        return True
+    if response.status_code != 403:
+        return False
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    message = body.get("message", "") if isinstance(body, dict) else ""
+    return "rate limit" not in str(message).lower()
+
+
+def _github_email_lookup_failed() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="GitHub email lookup failed",
+    )
+
+
 def select_verified_github_email(addresses: object) -> str | None:
     """Return the primary verified address, otherwise the first verified one.
 
@@ -228,6 +263,11 @@ class AuthService(BaseService):
 
     async def create_user(self, user: UserCreate, db: Session) -> UserResponse:
         """Create a new user with a subscription on a seeded local plan."""
+        if is_github_noreply_email(user.email):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="GitHub noreply addresses cannot be registered directly",
+            )
         db_user = db.query(User).filter(User.email == user.email).first()
         if db_user:
             raise HTTPException(
@@ -293,11 +333,20 @@ class AuthService(BaseService):
             raise HTTPException(status_code=400, detail="Unsupported provider")
 
         # Returning user: sign-in by the resolved email. Do not open a second
-        # trial subscription. User has no provider-id column (github_username
-        # is an editable profile handle), so private GitHub addresses are
-        # resolved in get_github_user and matched here by that email.
-        db_user = db.query(User).filter(User.email == user_data["email"]).first()
+        # trial subscription. User has no provider-id column. A verified or
+        # public address is matched by email. The noreply address is predictable
+        # from the public id and login, so it only matches an account this
+        # GitHub login already created (github_username).
+        email = user_data["email"]
+        db_user = db.query(User).filter(User.email == email).first()
         if db_user:
+            if provider == "github" and is_github_noreply_email(email):
+                login = user_data.get("login")
+                if not isinstance(login, str) or db_user.github_username != login:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="GitHub noreply address is already registered",
+                    )
             return UserResponse.model_validate(db_user.to_response_dict())
 
         # New user. User has no plan, is_verified, or trial_end_date columns.
@@ -305,11 +354,15 @@ class AuthService(BaseService):
         # Subscription.start_date/end_date, matching register. hashed_password
         # is NOT NULL, so store a hash the caller does not know.
         plan = require_plan(db, PlanType.COR_E.value)
+        github_username = user_data.get("login") if provider == "github" else None
+        if not isinstance(github_username, str):
+            github_username = None
         db_user = User(
-            email=user_data["email"],
+            email=email,
             full_name=user_data.get("name"),
             hashed_password=self.get_password_hash(secrets.token_urlsafe(32)),
             is_active=True,
+            github_username=github_username,
         )
         db.add(db_user)
         db.flush()
@@ -322,33 +375,37 @@ class AuthService(BaseService):
     async def _lookup_github_verified_email(
         self, client: httpx.AsyncClient, headers: dict[str, str]
     ) -> str | None:
-        """Verified address from ``GET /user/emails``, or None when unavailable.
+        """Verified address from ``GET /user/emails``, or None when GitHub has none.
 
-        A missing ``user:email`` scope, an empty list, or a failed request all
-        mean there is no verified address to use. Callers then use the noreply
-        address. Unverified addresses are never returned.
+        None means the token has no verified address (missing ``user:email``
+        scope, an empty list, or only unverified addresses). The caller then
+        uses the noreply address. A timeout, connection error, rate limit, or
+        other unexpected response raises, so sign-in does not create a second
+        account under a different email. Unverified addresses are never returned.
         """
         try:
             response = await client.get(_GITHUB_EMAILS_URL, headers=headers)
         except httpx.HTTPError:
+            logger.warning("GitHub email lookup failed")
+            raise _github_email_lookup_failed() from None
+        if response.status_code == 200:
+            try:
+                payload = response.json()
+            except ValueError:
+                logger.warning("GitHub email lookup returned invalid JSON")
+                raise _github_email_lookup_failed() from None
+            if not isinstance(payload, list):
+                logger.warning("GitHub email lookup returned an unexpected body")
+                raise _github_email_lookup_failed() from None
+            return select_verified_github_email(payload)
+        if _github_emails_definitively_unavailable(response):
             logger.info(
-                "GitHub email lookup failed; falling back to the noreply address"
-            )
-            return None
-        if response.status_code != 200:
-            logger.info(
-                "GitHub email lookup returned %s; falling back to the noreply address",
+                "GitHub email lookup returned %s; no verified address is available",
                 response.status_code,
             )
             return None
-        try:
-            payload = response.json()
-        except ValueError:
-            logger.info(
-                "GitHub email lookup returned invalid JSON; using the noreply address"
-            )
-            return None
-        return select_verified_github_email(payload)
+        logger.warning("GitHub email lookup returned %s", response.status_code)
+        raise _github_email_lookup_failed()
 
     async def get_github_user(self, token: str) -> dict:
         headers = {"Authorization": f"Bearer {token}"}
@@ -370,6 +427,7 @@ class AuthService(BaseService):
             return {
                 "email": email,
                 "name": user_data["name"] or user_data["login"],
+                "login": user_data.get("login"),
             }
 
     async def get_google_user(self, token: str) -> dict:

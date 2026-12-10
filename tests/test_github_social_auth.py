@@ -8,9 +8,11 @@ from datetime import timedelta
 
 import httpx
 import pytest
+from fastapi import HTTPException
 
 from src.models.subscription import Subscription, SubscriptionPlan
 from src.models.user import User
+from src.schemas.user import UserCreate
 from src.services.auth_service import (
     _GITHUB_EMAILS_URL,
     _GITHUB_USER_URL,
@@ -245,7 +247,7 @@ async def test_github_private_email_uses_any_verified_address(db, monkeypatch):
                 ],
             ),
         ),
-        ("request-failed", httpx.ConnectError("network down")),
+        ("not-found", (404, {"message": "Not Found"})),
     ],
 )
 async def test_github_private_email_falls_back_to_noreply(
@@ -271,10 +273,128 @@ async def test_github_private_email_falls_back_to_noreply(
     assert expected == f"{github_id}+{login}@users.noreply.github.com"
     assert created.email == expected
     user = db.query(User).filter(User.email == expected).one()
+    assert user.github_username == login
     _assert_no_removed_user_fields(user)
     _assert_core_trial(db, user.id)
     unverified = db.query(User).filter(User.email == "unverified-only@example.com")
     assert unverified.count() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("login", "emails_route"),
+    [
+        ("request-failed", httpx.ConnectError("network down")),
+        ("server-error", (500, {"message": "server error"})),
+        ("bad-json", (200, ValueError("bad json"))),
+        ("rate-limited", (403, {"message": "API rate limit exceeded"})),
+        ("forbidden-bad-json", (403, ValueError("bad json"))),
+    ],
+)
+async def test_github_email_lookup_failure_does_not_create_account(
+    db, monkeypatch, login, emails_route
+):
+    """A failed lookup must not mint a second user under the noreply address."""
+    github_id = 808
+    routes = {
+        _GITHUB_USER_URL: (
+            200,
+            _profile(None, github_id=github_id, login=login, name="Retry"),
+        ),
+        _GITHUB_EMAILS_URL: emails_route,
+    }
+    _install_github(monkeypatch, routes)
+    service = AuthService(db)
+
+    with pytest.raises(HTTPException) as exc:
+        await service.social_auth("github", _TOKEN, db)
+
+    assert exc.value.status_code == 503
+    expected = github_noreply_email(github_id, login)
+    assert db.query(User).filter(User.email == expected).count() == 0
+
+
+@pytest.mark.asyncio
+async def test_github_noreply_sign_in_matches_the_account_it_created(db, monkeypatch):
+    """A later noreply sign-in for the same login reuses that account."""
+    github_id = 909
+    login = "noreply-return"
+    routes = {
+        _GITHUB_USER_URL: (
+            200,
+            _profile(None, github_id=github_id, login=login, name="No Reply"),
+        ),
+        _GITHUB_EMAILS_URL: (
+            403,
+            {"message": "Resource not accessible by integration"},
+        ),
+    }
+    _install_github(monkeypatch, routes)
+    service = AuthService(db)
+
+    created = await service.social_auth("github", _TOKEN, db)
+    signed_in = await service.social_auth("github", _TOKEN, db)
+
+    expected = github_noreply_email(github_id, login)
+    assert created.email == expected
+    assert signed_in.id == created.id
+    assert db.query(User).filter(User.email == expected).count() == 1
+    user = db.query(User).filter(User.email == expected).one()
+    assert user.github_username == login
+    _assert_no_removed_user_fields(user)
+
+
+@pytest.mark.asyncio
+async def test_github_noreply_does_not_open_a_preregistered_account(db, monkeypatch):
+    """A password account on the predictable noreply address is not signed into."""
+    github_id = 606
+    login = "squatted"
+    email = github_noreply_email(github_id, login)
+    existing = User(
+        email=email,
+        full_name="Squatter",
+        hashed_password="chosen-by-someone-else",
+        is_active=True,
+    )
+    db.add(existing)
+    db.commit()
+    db.refresh(existing)
+    routes = {
+        _GITHUB_USER_URL: (
+            200,
+            _profile(None, github_id=github_id, login=login, name="Real User"),
+        ),
+        _GITHUB_EMAILS_URL: (200, []),
+    }
+    _install_github(monkeypatch, routes)
+    service = AuthService(db)
+
+    with pytest.raises(HTTPException) as exc:
+        await service.social_auth("github", _TOKEN, db)
+
+    assert exc.value.status_code == 409
+    assert db.query(User).filter(User.email == email).count() == 1
+    saved = db.query(User).filter(User.id == existing.id).one()
+    assert saved.github_username is None
+    assert (
+        db.query(Subscription).filter(Subscription.user_id == existing.id).count() == 0
+    )
+
+
+@pytest.mark.asyncio
+async def test_register_rejects_github_noreply_address(db):
+    """Direct registration cannot claim an address GitHub sign-in would trust."""
+    email = github_noreply_email(707, "registered-noreply")
+    service = AuthService(db)
+
+    with pytest.raises(HTTPException) as exc:
+        await service.create_user(
+            UserCreate(email=email, password="test-password-1"),
+            db,
+        )
+
+    assert exc.value.status_code == 400
+    assert db.query(User).filter(User.email == email).count() == 0
 
 
 @pytest.mark.asyncio
