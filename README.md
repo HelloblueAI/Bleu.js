@@ -63,7 +63,7 @@ print(BleuAPIClient().chat([{"role": "user", "content": "Say hello."}]).content)
 ```
 
 `BleuAPIClient()` reads `BLEUJS_API_KEY`; the `bleu config` file is used by the
-CLI. To avoid an environment variable in Python, pass
+CLI and is written owner-only (`0600`). To avoid an environment variable in Python, pass
 `BleuAPIClient(api_key="bleujs_sk_...")`.
 
 **4. Verify** (optional): `bleu version` or `bleujs version` · `bleu health` or `bleujs health` (public `/health`; no API key required)
