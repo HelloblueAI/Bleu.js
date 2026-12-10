@@ -20,6 +20,7 @@ from src.database import get_db
 from src.models.subscription import PlanType, Subscription, SubscriptionPlan
 from src.models.user import User
 from src.schemas.user import UserCreate, UserResponse
+from src.services.api_token_service import APITokenService
 from src.utils.base_classes import BaseService
 
 logger = logging.getLogger(__name__)
@@ -304,6 +305,16 @@ pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
 
 
+def _is_compact_jwt(token: str) -> bool:
+    """True for a compact JWT (header.payload.signature).
+
+    API tokens are ``bleujs_`` plus URL-safe characters and never use this
+    shape, so a bearer that looks like a JWT is not also tried as an API token.
+    """
+    parts = token.split(".")
+    return len(parts) == 3 and all(parts)
+
+
 def create_access_token(data: dict, expires_delta: timedelta | None = None) -> str:
     """Create access token for backward compatibility."""
     to_encode = data.copy()
@@ -364,27 +375,35 @@ class AuthService(BaseService):
         except jwt.InvalidTokenError:
             raise HTTPException(status_code=401, detail="Invalid refresh token")
 
+    def _user_from_jwt(self, token: str) -> User | None:
+        """User for a verified access token, or None when the JWT is rejected.
+
+        Signature, expiry, and algorithm checks stay on ``jwt.decode``.
+        """
+        try:
+            payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+            user_id: str | None = payload.get("sub")
+            if user_id is None:
+                return None
+        except jwt.InvalidTokenError:
+            return None
+        return self.db.query(User).filter(User.id == user_id).first()
+
     async def get_current_user(self, token: str | None = None) -> UserResponse:
-        """Get the current authenticated user."""
+        """Get the current user from a JWT access token or an API token."""
         credentials_exception = HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Could not validate credentials",
             headers={"WWW-Authenticate": "Bearer"},
         )
-        try:
-            if not token:
-                raise credentials_exception
-            payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-            user_id: str | None = payload.get("sub")
-            if user_id is None:
-                raise credentials_exception
-        except jwt.InvalidTokenError:
+        if not token:
             raise credentials_exception
-
-        user = self.db.query(User).filter(User.id == user_id).first()
+        if _is_compact_jwt(token):
+            user = self._user_from_jwt(token)
+        else:
+            user = await APITokenService(self.db).get_user_for_token(token)
         if user is None:
             raise credentials_exception
-
         return UserResponse.model_validate(user.to_response_dict())
 
     async def create_user(self, user: UserCreate, db: Session) -> UserResponse:
@@ -679,11 +698,11 @@ async def get_current_user_dep(
     token: str = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
 ) -> UserResponse:
-    """Resolve the bearer token to a user.
+    """Resolve a JWT or API-token bearer to a user.
 
     Use ``Depends(get_current_user_dep)`` and do not call this function.
     Calling it used to return the unbound method, so routes saw a function
     and crashed with ``'function' object has no attribute 'id'``.
-    A missing or invalid token is HTTP 401.
+    A missing, revoked, or invalid token is HTTP 401.
     """
     return await AuthService(db).get_current_user(token)
