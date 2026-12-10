@@ -18,6 +18,7 @@ from src.services.auth_service import (
     _GITHUB_EMAILS_URL,
     _GITHUB_USER_URL,
     AuthService,
+    NormalizedEmail,
     github_noreply_email,
     is_github_noreply_email,
 )
@@ -25,6 +26,22 @@ from src.services.auth_service import (
 # plan and trial_end_date are not User columns. is_verified is a real column.
 _REMOVED_USER_FIELDS = ("plan", "trial_end_date")
 _TOKEN = "github-token"
+
+
+def test_postgres_normalized_email_does_not_strip_the_letter_v():
+    """PostgreSQL must not treat E'\\v' as a vertical tab. That escape is 'v'."""
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.sql import column, select
+
+    sql = str(
+        select(NormalizedEmail(column("email"))).compile(
+            dialect=postgresql.dialect(),
+            compile_kwargs={"literal_binds": True},
+        )
+    ).lower()
+    assert "\\v" not in sql
+    assert "chr(11)" in sql
+    assert "v" not in sql
 
 
 class _JsonResponse:

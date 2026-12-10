@@ -135,9 +135,13 @@ class NormalizedEmail(FunctionElement):
     inherit_cache = True
 
 
-# ASCII whitespace str.strip() removes. char() keeps the SQLite expression
-# free of raw control characters. PostgreSQL btrim takes the same set.
-_SQLITE_EDGE_WHITESPACE = "char(32)||char(9)||char(10)||char(13)||char(11)||char(12)"
+# ASCII whitespace str.strip() removes, as code points. PostgreSQL E'\v' is the
+# letter v, not a vertical tab, so both dialects build the set with chr/char.
+_EDGE_WHITESPACE_CODES = (32, 9, 10, 13, 11, 12)
+
+
+def _edge_whitespace_sql(function_name: str) -> str:
+    return "||".join(f"{function_name}({code})" for code in _EDGE_WHITESPACE_CODES)
 
 
 @compiles(NormalizedEmail)
@@ -149,13 +153,13 @@ def _compile_normalized_email(element, compiler, **kw):
 @compiles(NormalizedEmail, "sqlite")
 def _compile_normalized_email_sqlite(element, compiler, **kw):
     email = compiler.process(element.clauses, **kw)
-    return f"lower(trim({email}, {_SQLITE_EDGE_WHITESPACE}))"
+    return f"lower(trim({email}, {_edge_whitespace_sql('char')}))"
 
 
 @compiles(NormalizedEmail, "postgresql")
 def _compile_normalized_email_postgresql(element, compiler, **kw):
     email = compiler.process(element.clauses, **kw)
-    return f"lower(btrim({email}, E' \\t\\n\\r\\v\\f'))"
+    return f"lower(btrim({email}, {_edge_whitespace_sql('chr')}))"
 
 
 def github_account_id(raw: object) -> str | None:
