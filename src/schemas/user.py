@@ -69,6 +69,7 @@ class UserResponse(UserBase):
     """User response schema. Never includes raw api_key; use api_key_display for masked hint."""
 
     id: str
+    is_verified: bool = False
     api_key_display: str | None = None  # e.g. "bleujs_****xyz1"; never the full key
     created_at: datetime
     updated_at: datetime

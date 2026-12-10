@@ -10,7 +10,10 @@ import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from passlib.context import CryptContext
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.functions import FunctionElement
+from sqlalchemy.types import String as SqlString
 
 from src.config.settings import settings
 from src.database import get_db
@@ -112,6 +115,129 @@ def is_github_noreply_email(email: object) -> bool:
         return False
     local, _, domain = email.rpartition("@")
     return bool(local.strip()) and domain.lower() == _GITHUB_NOREPLY_DOMAIN
+
+
+def normalize_email(email: str) -> str:
+    """Strip surrounding whitespace and lowercase the whole address."""
+    return email.strip().lower()
+
+
+class NormalizedEmail(FunctionElement):
+    """SQL form of ``normalize_email`` for SQLite and PostgreSQL.
+
+    ``str.strip`` removes edge whitespace, then ``str.lower`` folds case.
+    ``lower(email)`` alone would miss a padded row, so a collision the
+    migration refused to merge (``public@example.com`` and
+    `` public@example.com ``) would sign in as only the unpadded account.
+    """
+
+    type = SqlString()
+    inherit_cache = True
+
+
+# ASCII whitespace str.strip() removes, as code points. PostgreSQL E'\v' is the
+# letter v, not a vertical tab, so both dialects build the set with chr/char.
+_EDGE_WHITESPACE_CODES = (32, 9, 10, 13, 11, 12)
+
+
+def _edge_whitespace_sql(function_name: str) -> str:
+    return "||".join(f"{function_name}({code})" for code in _EDGE_WHITESPACE_CODES)
+
+
+@compiles(NormalizedEmail)
+def _compile_normalized_email(element, compiler, **kw):
+    email = compiler.process(element.clauses, **kw)
+    return f"lower(trim({email}))"
+
+
+@compiles(NormalizedEmail, "sqlite")
+def _compile_normalized_email_sqlite(element, compiler, **kw):
+    email = compiler.process(element.clauses, **kw)
+    return f"lower(trim({email}, {_edge_whitespace_sql('char')}))"
+
+
+@compiles(NormalizedEmail, "postgresql")
+def _compile_normalized_email_postgresql(element, compiler, **kw):
+    email = compiler.process(element.clauses, **kw)
+    return f"lower(btrim({email}, {_edge_whitespace_sql('chr')}))"
+
+
+def github_account_id(raw: object) -> str | None:
+    """GitHub's numeric account id as a decimal string.
+
+    Booleans are rejected: ``bool`` is a subclass of ``int``, and ``str(True)``
+    is not an account id.
+    """
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, int):
+        return str(raw)
+    if isinstance(raw, str):
+        text = raw.strip()
+        return text or None
+    return None
+
+
+def matching_users_by_email(db: Session, email: str) -> list[User]:
+    """Case-insensitive email match. Does not merge colliding rows.
+
+    The comparison strips edge whitespace and lowercases, same as
+    ``normalize_email`` and the data migration. A legacy mixed-case or
+    space-padded address still matches. When two stored addresses normalize
+    to the same value, both rows are returned and the caller must not pick
+    one or combine them. The migration leaves those groups unchanged.
+    """
+    normalized = normalize_email(email)
+    if not normalized:
+        return []
+    return (
+        db.query(User)
+        .filter(NormalizedEmail(User.email) == normalized)
+        .order_by(User.id)
+        .all()
+    )
+
+
+def _github_owns_noreply(user: User, github_id: str | None, login: object) -> bool:
+    """Whether this GitHub login already owns a noreply row.
+
+    ``github_id`` is the owner when it is set. Rows created before that column
+    existed are owned when ``github_username`` equals the GitHub login.
+    """
+    if user.github_id:
+        return github_id is not None and user.github_id == github_id
+    return isinstance(login, str) and user.github_username == login
+
+
+def _attach_github_id(
+    db: Session,
+    user: User,
+    email: str,
+    github_id: str | None,
+    login: object,
+) -> None:
+    """Link ``github_id`` onto an email-matched user, or reject the link.
+
+    A noreply address is linked only when this login already owns the row.
+    An account whose ``github_id`` is a different GitHub user is a conflict.
+    A null ``github_id`` is filled in. Nothing is written on conflict.
+    """
+    if is_github_noreply_email(email) and not _github_owns_noreply(
+        user, github_id, login
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="GitHub noreply address is already registered",
+        )
+    if user.github_id and user.github_id != github_id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Email is already linked to a different GitHub account",
+        )
+    if github_id and user.github_id is None:
+        user.github_id = github_id
+        db.commit()
+        db.refresh(user)
 
 
 def _github_emails_definitively_unavailable(response: httpx.Response) -> bool:
@@ -263,13 +389,13 @@ class AuthService(BaseService):
 
     async def create_user(self, user: UserCreate, db: Session) -> UserResponse:
         """Create a new user with a subscription on a seeded local plan."""
-        if is_github_noreply_email(user.email):
+        email = normalize_email(user.email)
+        if is_github_noreply_email(email):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="GitHub noreply addresses cannot be registered directly",
             )
-        db_user = db.query(User).filter(User.email == user.email).first()
-        if db_user:
+        if matching_users_by_email(db, email):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Email already registered",
@@ -278,7 +404,7 @@ class AuthService(BaseService):
         plan = require_plan(db, user.plan_type)
         hashed_password = self.get_password_hash(user.password)
         db_user = User(
-            email=user.email,
+            email=email,
             username=user.username,
             hashed_password=hashed_password,
             full_name=user.full_name,
@@ -287,6 +413,7 @@ class AuthService(BaseService):
             # these fields from UserBase, and the defaults on the model are false.
             is_superuser=False,
             is_admin=False,
+            is_verified=False,
         )
         db.add(db_user)
         db.flush()
@@ -294,32 +421,37 @@ class AuthService(BaseService):
         db.commit()
         db.refresh(db_user)
 
-        await self.send_verification_email(user.email)
+        await self.send_verification_email(email)
 
         return UserResponse.model_validate(db_user.to_response_dict())
 
     async def verify_email(self, token: str, db: Session) -> bool:
         try:
             payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-            email: str | None = payload.get("sub")
-            if email is None:
+            email = payload.get("sub")
+            if not isinstance(email, str) or not email.strip():
                 return False
 
-            user = db.query(User).filter(User.email == email).first()
-            if user:
-                user.is_verified = True
-                db.commit()
-                return True
-            return False
+            matches = matching_users_by_email(db, email)
+            # More than one row shares this address. Do not mark an arbitrary one.
+            if len(matches) != 1:
+                return False
+            matches[0].is_verified = True
+            db.commit()
+            return True
         except jwt.InvalidTokenError:
             return False
 
     async def authenticate_user(
         self, email: str, password: str, db: Session
     ) -> User | None:
-        user = db.query(User).filter(User.email == email).first()
-        if not user:
+        if not isinstance(email, str) or not email.strip():
             return None
+        matches = matching_users_by_email(db, email)
+        # A collision is not one account. Refuse rather than sign in either row.
+        if len(matches) != 1:
+            return None
+        user = matches[0]
         if not self.verify_password(password, user.hashed_password):
             return None
         return user
@@ -332,37 +464,60 @@ class AuthService(BaseService):
         else:
             raise HTTPException(status_code=400, detail="Unsupported provider")
 
-        # Returning user: sign-in by the resolved email. Do not open a second
-        # trial subscription. User has no provider-id column. A verified or
-        # public address is matched by email. The noreply address is predictable
-        # from the public id and login, so it only matches an account this
-        # GitHub login already created (github_username).
-        email = user_data["email"]
-        db_user = db.query(User).filter(User.email == email).first()
-        if db_user:
-            if provider == "github" and is_github_noreply_email(email):
-                login = user_data.get("login")
-                if not isinstance(login, str) or db_user.github_username != login:
-                    raise HTTPException(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail="GitHub noreply address is already registered",
-                    )
+        # Match GitHub by account id first, then by email. The id is stable
+        # when a noreply account later exposes a verified address, so that
+        # sign-in does not open a second row. Email match is case-insensitive.
+        # A noreply row is reused only when this login owns it.
+        raw_email = user_data.get("email")
+        if not isinstance(raw_email, str) or not raw_email.strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Provider account did not include an email address",
+            )
+        email = normalize_email(raw_email)
+        github_id = (
+            github_account_id(user_data.get("github_id"))
+            if provider == "github"
+            else None
+        )
+        login = user_data.get("login") if provider == "github" else None
+
+        if github_id:
+            by_github_id = db.query(User).filter(User.github_id == github_id).first()
+            if by_github_id is not None:
+                return UserResponse.model_validate(by_github_id.to_response_dict())
+
+        matches = matching_users_by_email(db, email)
+        if len(matches) > 1:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Email matches more than one account",
+            )
+        if matches:
+            db_user = matches[0]
+            if provider == "github":
+                _attach_github_id(db, db_user, email, github_id, login)
             return UserResponse.model_validate(db_user.to_response_dict())
 
-        # New user. User has no plan, is_verified, or trial_end_date columns.
-        # The plan is SubscriptionPlan.plan_type and the trial is
+        # New user. The plan is SubscriptionPlan.plan_type and the trial is
         # Subscription.start_date/end_date, matching register. hashed_password
-        # is NOT NULL, so store a hash the caller does not know.
+        # is NOT NULL, so store a hash the caller does not know. A verified
+        # GitHub address is marked verified. The noreply fallback is not.
         plan = require_plan(db, PlanType.COR_E.value)
-        github_username = user_data.get("login") if provider == "github" else None
-        if not isinstance(github_username, str):
-            github_username = None
+        github_username = login if isinstance(login, str) else None
+        email_verified = (
+            provider == "github"
+            and user_data.get("email_verified") is True
+            and not is_github_noreply_email(email)
+        )
         db_user = User(
             email=email,
             full_name=user_data.get("name"),
             hashed_password=self.get_password_hash(secrets.token_urlsafe(32)),
             is_active=True,
             github_username=github_username,
+            github_id=github_id,
+            is_verified=email_verified,
         )
         db.add(db_user)
         db.flush()
@@ -416,18 +571,29 @@ class AuthService(BaseService):
 
             user_data = response.json()
             email = user_data.get("email")
+            email_verified = False
             if isinstance(email, str) and email.strip():
-                email = email.strip()
+                # GitHub only lets an account publish an address it has verified.
+                email = normalize_email(email)
+                email_verified = not is_github_noreply_email(email)
             else:
                 # Profile email is null when the user keeps it private.
                 verified = await self._lookup_github_verified_email(client, headers)
-                email = verified or github_noreply_email(
-                    user_data.get("id"), user_data.get("login")
-                )
+                if verified:
+                    email = normalize_email(verified)
+                    email_verified = not is_github_noreply_email(email)
+                else:
+                    email = normalize_email(
+                        github_noreply_email(
+                            user_data.get("id"), user_data.get("login")
+                        )
+                    )
             return {
                 "email": email,
                 "name": user_data["name"] or user_data["login"],
                 "login": user_data.get("login"),
+                "github_id": github_account_id(user_data.get("id")),
+                "email_verified": email_verified,
             }
 
     async def get_google_user(self, token: str) -> dict:
@@ -440,7 +606,10 @@ class AuthService(BaseService):
                 raise HTTPException(status_code=400, detail="Invalid Google token")
 
             user_data = response.json()
-            return {"email": user_data["email"], "name": user_data["name"]}
+            email = user_data["email"]
+            if isinstance(email, str):
+                email = normalize_email(email)
+            return {"email": email, "name": user_data["name"]}
 
     async def send_verification_email(self, email: str):
         """Send email verification link to user.

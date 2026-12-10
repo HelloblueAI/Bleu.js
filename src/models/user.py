@@ -5,6 +5,7 @@ from datetime import datetime
 
 from pydantic import BaseModel
 from sqlalchemy import Boolean, Column, DateTime, String, Text
+from sqlalchemy import false as sql_false
 from sqlalchemy.orm import relationship
 
 from src.models.base import Base
@@ -24,6 +25,11 @@ class User(Base):
     is_active = Column(Boolean, default=True)
     is_superuser = Column(Boolean, default=False)
     is_admin = Column(Boolean, default=False)
+    # verify_email writes this column. GitHub sign-in sets it for a verified
+    # address and leaves the noreply fallback unverified.
+    is_verified = Column(
+        Boolean, nullable=False, default=False, server_default=sql_false()
+    )
     api_key = Column(String(255), unique=True, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -34,6 +40,9 @@ class User(Base):
     website = Column(String(500), nullable=True)
     twitter_handle = Column(String(255), nullable=True)
     github_username = Column(String(255), nullable=True)
+    # GitHub's numeric account id, stored as a decimal string. Null until
+    # GitHub sign-in links the row. Unique so two users cannot share one login.
+    github_id = Column(String(64), unique=True, nullable=True)
     linkedin_url = Column(String(500), nullable=True)
 
     # Relationships (fully qualified to avoid multiple-class registry errors)
@@ -64,6 +73,7 @@ class User(Base):
             "is_active": self.is_active,
             "is_superuser": self.is_superuser,
             "is_admin": self.is_admin,
+            "is_verified": bool(self.is_verified),
             "api_key": self.api_key,
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
@@ -74,6 +84,7 @@ class User(Base):
             "website": self.website,
             "twitter_handle": self.twitter_handle,
             "github_username": self.github_username,
+            "github_id": self.github_id,
             "linkedin_url": self.linkedin_url,
         }
 
@@ -87,6 +98,7 @@ class User(Base):
             "is_active": self.is_active,
             "is_superuser": self.is_superuser,
             "is_admin": self.is_admin,
+            "is_verified": bool(self.is_verified),
             "api_key_display": (
                 f"bleujs_****{self.api_key[-4:]}"
                 if self.api_key and len(self.api_key) >= 4

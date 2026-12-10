@@ -54,20 +54,44 @@ def test_bind_address_reads_dotenv_host_and_port(monkeypatch, tmp_path):
     assert resolve_bind_address() == ("127.0.0.1", 8765)
 
 
-def test_alembic_upgrade_head_uses_database_url(tmp_path):
-    """alembic upgrade head follows DATABASE_URL and creates the app tables."""
-    db_path = tmp_path / "bleujs.db"
+def _run_alembic(db_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env["DATABASE_URL"] = f"sqlite:///{db_path}"
     env["ALLOWED_HOSTS"] = "localhost,127.0.0.1"
-    result = subprocess.run(
-        [sys.executable, "-m", "alembic", "upgrade", "head"],
+    return subprocess.run(
+        [sys.executable, "-m", "alembic", *args],
         cwd=REPO_ROOT,
         env=env,
         capture_output=True,
         text=True,
         check=False,
     )
+
+
+def _user_columns(db_path: Path) -> dict[str, sqlite3.Row]:
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        return {row["name"]: row for row in conn.execute("PRAGMA table_info(users)")}
+
+
+def _github_id_is_unique(db_path: Path) -> bool:
+    with sqlite3.connect(db_path) as conn:
+        for index in conn.execute("PRAGMA index_list(users)"):
+            if index[2] != 1:
+                continue
+            name = index[1]
+            if not isinstance(name, str) or not name.replace("_", "").isalnum():
+                continue
+            info = conn.execute(f'PRAGMA index_info("{name}")').fetchall()
+            if any(column[2] == "github_id" for column in info):
+                return True
+    return False
+
+
+def test_alembic_upgrade_head_uses_database_url(tmp_path):
+    """alembic upgrade head follows DATABASE_URL and creates the app tables."""
+    db_path = tmp_path / "bleujs.db"
+    result = _run_alembic(db_path, "upgrade", "head")
     combined = result.stdout + result.stderr
     assert result.returncode == 0, combined
     assert "mongodb" not in combined.lower()
@@ -78,6 +102,74 @@ def test_alembic_upgrade_head_uses_database_url(tmp_path):
             for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
     assert {"users", "subscription_plans", "subscriptions", "alembic_version"} <= tables
+    columns = _user_columns(db_path)
+    assert columns["github_id"]["notnull"] == 0
+    assert columns["is_verified"]["notnull"] == 1
+    assert _github_id_is_unique(db_path)
+
+
+def test_alembic_upgrade_existing_schema_skips_email_collisions(tmp_path):
+    """An already-stamped database gains the columns and does not merge emails.
+
+    Rows whose lowercased addresses collide stay as stored. A single mixed-case
+    or padded address is rewritten. github_id stays null and is_verified is false.
+    """
+    db_path = tmp_path / "existing.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE)"
+        )
+        conn.executemany(
+            "INSERT INTO users (id, email) VALUES (?, ?)",
+            [
+                ("1", "Solo@Example.com"),
+                ("2", "  Padded@Example.com  "),
+                ("3", "Keep@Example.com"),
+                ("4", "keep@example.com"),
+            ],
+        )
+        conn.execute(
+            "CREATE TABLE alembic_version ("
+            "version_num VARCHAR(32) NOT NULL, "
+            "CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num))"
+        )
+        conn.execute(
+            "INSERT INTO alembic_version (version_num) VALUES ('0001_self_host')"
+        )
+
+    result = _run_alembic(db_path, "upgrade", "head")
+    combined = result.stdout + result.stderr
+    assert result.returncode == 0, combined
+    with sqlite3.connect(db_path) as conn:
+        emails = dict(conn.execute("SELECT id, email FROM users"))
+        verified = dict(conn.execute("SELECT id, is_verified FROM users"))
+        github_ids = dict(conn.execute("SELECT id, github_id FROM users"))
+        version = conn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
+    assert emails == {
+        "1": "solo@example.com",
+        "2": "padded@example.com",
+        "3": "Keep@Example.com",
+        "4": "keep@example.com",
+    }
+    assert set(verified.values()) == {0}
+    assert set(github_ids.values()) == {None}
+    assert version == "0002_github_verified"
+    columns = _user_columns(db_path)
+    assert columns["github_id"]["notnull"] == 0
+    assert columns["is_verified"]["notnull"] == 1
+    assert _github_id_is_unique(db_path)
+
+
+def test_alembic_downgrade_drops_identity_columns(tmp_path):
+    """Downgrade removes github_id and is_verified from a database at head."""
+    db_path = tmp_path / "downgrade.db"
+    upgraded = _run_alembic(db_path, "upgrade", "head")
+    assert upgraded.returncode == 0, upgraded.stdout + upgraded.stderr
+    downgraded = _run_alembic(db_path, "downgrade", "-1")
+    assert downgraded.returncode == 0, downgraded.stdout + downgraded.stderr
+    columns = _user_columns(db_path)
+    assert "github_id" not in columns
+    assert "is_verified" not in columns
 
 
 def test_health_models_chat_and_register(client):
@@ -174,7 +266,8 @@ async def test_social_auth_registers_new_user_and_signs_in_existing(db, monkeypa
     column_names = {column.name for column in User.__table__.columns}
     assert "plan" not in column_names
     assert "trial_end_date" not in column_names
-    assert "is_verified" not in column_names
+    assert "is_verified" in column_names
+    assert "github_id" in column_names
 
     service = AuthService(db)
 
