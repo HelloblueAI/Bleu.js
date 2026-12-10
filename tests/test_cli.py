@@ -73,12 +73,14 @@ def no_api_key(monkeypatch):
 
 
 def _cli_text(result) -> str:
-    """Join CLI stdout and stderr so assertions see every stream."""
+    """Join CLI stdout and stderr without repeating a stream already included."""
     chunks = [result.output or ""]
+    combined = chunks[0]
     for name in ("stdout", "stderr"):
         value = getattr(result, name, None) or ""
-        if value and value not in chunks:
+        if value and value not in combined:
             chunks.append(value)
+            combined = f"{combined}\n{value}"
     return "\n".join(chunks)
 
 
@@ -234,6 +236,8 @@ class TestCLIConfigPermissions:
         assert result.exit_code == 0, text
         assert _OWNER_ONLY_KEY not in text
         assert old_key not in text
+        assert "readable by group or others" not in text
+        assert "Save the config again" not in text
         assert stat.S_IMODE(config_file.stat().st_mode) == 0o600
         assert stat.S_IMODE(config_dir.stat().st_mode) == 0o700
         loaded = json.loads(config_file.read_text(encoding="utf-8"))
@@ -281,9 +285,29 @@ class TestCLIConfigPermissions:
         text = _cli_text(result)
         assert result.exit_code == 0, text
         assert _OWNER_ONLY_KEY not in text
-        assert "readable by group or others" in text
+        assert text.count("readable by group or others") == 1
         assert stat.S_IMODE(config_file.stat().st_mode) == 0o644
         assert cli_module.get_api_key() == _OWNER_ONLY_KEY
+
+    def test_repeated_load_warns_once(self, isolated_config, capsys):
+        """get_client loads config twice; the loose-file warning is printed once."""
+        _home, config_dir, config_file = isolated_config
+        config_dir.mkdir()
+        os.chmod(config_dir, 0o755)
+        config_file.write_text(
+            json.dumps(
+                {"api_key": _OWNER_ONLY_KEY, "base_url": "https://example.test"}
+            ),
+            encoding="utf-8",
+        )
+        os.chmod(config_file, 0o644)
+
+        assert cli_module.get_api_key() == _OWNER_ONLY_KEY
+        assert cli_module.get_config()["base_url"] == "https://example.test"
+        captured = capsys.readouterr()
+        combined = f"{captured.out}\n{captured.err}"
+        assert _OWNER_ONLY_KEY not in combined
+        assert combined.count("readable by group or others") == 1
 
 
 @pytest.mark.skipif(not CLICK_AVAILABLE, reason="click not installed")

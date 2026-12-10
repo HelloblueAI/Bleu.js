@@ -62,6 +62,8 @@ _INSECURE_CONFIG_WARNING = (
     "Warning: ~/.bleujs/config.json is readable by group or others. "
     "Save the config again to restrict it to the owner (mode 0600)."
 )
+# One warning per path per process. Commands such as get_client load twice.
+_warned_insecure_config_paths: set[str] = set()
 
 _STATUS_SYMBOLS = {
     "ok": ("✅", "[OK]"),
@@ -170,23 +172,31 @@ def _emit_config_permission_warning() -> None:
 
 
 def _warn_if_api_key_file_is_readable_by_others(config: dict) -> None:
-    """Warn when an API key is loaded from a group- or world-readable file."""
+    """Warn once when an API key is loaded from a group- or world-readable file."""
     if not _posix_permissions():
         return
     api_key = config.get("api_key") if isinstance(config, dict) else None
     if not isinstance(api_key, str) or not api_key:
         return
     try:
+        path_key = str(CONFIG_FILE.resolve())
         mode = CONFIG_FILE.stat().st_mode
     except OSError:
         return
     if mode & (stat.S_IRGRP | stat.S_IROTH) == 0:
         return
+    if path_key in _warned_insecure_config_paths:
+        return
+    _warned_insecure_config_paths.add(path_key)
     _emit_config_permission_warning()
 
 
-def get_config() -> dict:
-    """Load configuration from file"""
+def get_config(warn: bool = True) -> dict:
+    """Load configuration from file.
+
+    ``warn`` is false for the read that immediately precedes ``save_config``.
+    That save tightens permissions, so a "save again" warning would be wrong.
+    """
     ensure_config_dir()
     if CONFIG_FILE.exists():
         try:
@@ -194,7 +204,7 @@ def get_config() -> dict:
                 loaded = json.load(handle)
         except (json.JSONDecodeError, OSError):
             return {}
-        if isinstance(loaded, dict):
+        if warn and isinstance(loaded, dict):
             _warn_if_api_key_file_is_readable_by_others(loaded)
         return loaded
     return {}
@@ -418,7 +428,8 @@ def config_set(key: str, value: str):
         click.echo("   Valid keys: api-key, base-url")
         sys.exit(1)
 
-    config = get_config()
+    # This read is about to be rewritten with owner-only permissions.
+    config = get_config(warn=False)
 
     # Normalize key names
     if key == "api-key":
