@@ -13,7 +13,10 @@ This CLI provides easy access to all Bleu.js features including:
 import json
 import logging
 import os
+import secrets
+import stat
 import sys
+import warnings
 from pathlib import Path
 from typing import NoReturn, Optional, TextIO
 
@@ -52,6 +55,15 @@ from . import __version__
 # Configuration file path
 CONFIG_DIR = Path.home() / ".bleujs"
 CONFIG_FILE = CONFIG_DIR / "config.json"
+# Owner-only. Applied with chmod because os.open/mkdir still honor umask.
+_CONFIG_DIR_MODE = 0o700
+_CONFIG_FILE_MODE = 0o600
+_INSECURE_CONFIG_WARNING = (
+    "Warning: ~/.bleujs/config.json is readable by group or others. "
+    "Save the config again to restrict it to the owner (mode 0600)."
+)
+# One warning per path per process. Commands such as get_client load twice.
+_warned_insecure_config_paths: set[str] = set()
 
 _STATUS_SYMBOLS = {
     "ok": ("✅", "[OK]"),
@@ -112,28 +124,168 @@ def status_text(
     return f"{status_symbol(name, err=err, stream=stream)} {message}"
 
 
-def ensure_config_dir():
-    """Ensure config directory exists"""
+def _posix_permissions() -> bool:
+    """True when permission bits can actually restrict other users."""
+    return os.name == "posix"
+
+
+def _chmod(path: Path, mode: int) -> None:
+    """Set POSIX mode bits. No-op on Windows, where chmod is not a mode mask."""
+    if not _posix_permissions():
+        return
+    os.chmod(path, mode)
+
+
+def _fchmod(fd: int, mode: int) -> None:
+    """chmod an open descriptor so a path swap cannot widen the mode."""
+    if not _posix_permissions():
+        return
+    fchmod = getattr(os, "fchmod", None)
+    if not callable(fchmod):
+        return
+    fchmod(fd, mode)
+
+
+def ensure_config_dir() -> None:
+    """Ensure the config directory exists. New directories are mode 0700."""
+    created = not CONFIG_DIR.exists()
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    if created:
+        _chmod(CONFIG_DIR, _CONFIG_DIR_MODE)
 
 
-def get_config() -> dict:
-    """Load configuration from file"""
+def _emit_config_permission_warning() -> None:
+    """Surface a permission warning. Never raise and never include config values."""
+    emitted = False
+    if click is not None:
+        try:
+            click.echo(_INSECURE_CONFIG_WARNING, err=True)
+            emitted = True
+        except Exception:
+            emitted = False
+    if emitted:
+        return
+    try:
+        warnings.warn(_INSECURE_CONFIG_WARNING, UserWarning, stacklevel=3)
+    except Exception:
+        return
+
+
+def _warn_if_api_key_file_is_readable_by_others(config: dict) -> None:
+    """Warn once when an API key is loaded from a group- or world-readable file."""
+    if not _posix_permissions():
+        return
+    api_key = config.get("api_key") if isinstance(config, dict) else None
+    if not isinstance(api_key, str) or not api_key:
+        return
+    try:
+        path_key = str(CONFIG_FILE.resolve())
+        mode = CONFIG_FILE.stat().st_mode
+    except OSError:
+        return
+    if mode & (stat.S_IRGRP | stat.S_IROTH) == 0:
+        return
+    if path_key in _warned_insecure_config_paths:
+        return
+    _warned_insecure_config_paths.add(path_key)
+    _emit_config_permission_warning()
+
+
+def get_config(warn: bool = True) -> dict:
+    """Load configuration from file.
+
+    ``warn`` is false for the read that immediately precedes ``save_config``.
+    That save tightens permissions, so a "save again" warning would be wrong.
+    """
     ensure_config_dir()
     if CONFIG_FILE.exists():
         try:
-            with open(CONFIG_FILE, "r") as f:
-                return json.load(f)
-        except (json.JSONDecodeError, IOError):
+            with open(CONFIG_FILE, "r", encoding="utf-8") as handle:
+                loaded = json.load(handle)
+        except (json.JSONDecodeError, OSError):
             return {}
+        if warn and isinstance(loaded, dict):
+            _warn_if_api_key_file_is_readable_by_others(loaded)
+        return loaded
     return {}
 
 
-def save_config(config: dict):
-    """Save configuration to file"""
+def _private_open_flags() -> int:
+    """Create-only write flags. O_TRUNC matches a fresh file; O_EXCL avoids reuse."""
+    flags = os.O_CREAT | os.O_WRONLY | os.O_TRUNC | os.O_EXCL
+    if _posix_permissions():
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        if isinstance(nofollow, int) and nofollow:
+            flags |= nofollow
+    return flags
+
+
+def _open_private_temp(directory: Path) -> tuple[int, Path]:
+    """Open a new temp file in ``directory`` with mode 0600 (umask applied)."""
+    flags = _private_open_flags()
+    error: Optional[OSError] = None
+    for _ in range(8):
+        candidate = directory / (
+            f".config.json.{os.getpid()}.{secrets.token_hex(8)}.tmp"
+        )
+        try:
+            fd = os.open(str(candidate), flags, _CONFIG_FILE_MODE)
+        except FileExistsError as exc:
+            error = exc
+            fd = -1
+        if fd >= 0:
+            return fd, candidate
+    if error is not None:
+        raise error
+    raise OSError("failed to create config temp file")
+
+
+def _write_all(fd: int, payload: bytes) -> None:
+    offset = 0
+    while offset < len(payload):
+        written = os.write(fd, payload[offset:])
+        if written <= 0:
+            raise OSError("failed to write config file")
+        offset += written
+
+
+def _unlink(path: Path) -> None:
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        return
+
+
+def _atomic_write_private(path: Path, payload: bytes) -> None:
+    """Atomically replace ``path`` with owner-only contents.
+
+    The temp file is created in the same directory via ``os.open``
+    (``O_CREAT|O_WRONLY|O_TRUNC``, mode ``0o600``) and moved with ``os.replace``.
+    POSIX chmods the descriptor and the final path so umask cannot widen it.
+    Windows cannot represent these modes; the replace still happens.
+    """
+    fd, tmp_path = _open_private_temp(path.parent)
+    try:
+        try:
+            _fchmod(fd, _CONFIG_FILE_MODE)
+            _chmod(tmp_path, _CONFIG_FILE_MODE)
+            _write_all(fd, payload)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp_path, path)
+    except OSError:
+        _unlink(tmp_path)
+        raise
+    _chmod(path, _CONFIG_FILE_MODE)
+
+
+def save_config(config: dict) -> None:
+    """Save configuration to an owner-only file and directory."""
     ensure_config_dir()
-    with open(CONFIG_FILE, "w") as f:
-        json.dump(config, f, indent=2)
+    _chmod(CONFIG_DIR, _CONFIG_DIR_MODE)
+    payload = json.dumps(config, indent=2).encode("utf-8")
+    _atomic_write_private(CONFIG_FILE, payload)
 
 
 def get_api_key() -> Optional[str]:
@@ -276,7 +428,8 @@ def config_set(key: str, value: str):
         click.echo("   Valid keys: api-key, base-url")
         sys.exit(1)
 
-    config = get_config()
+    # This read is about to be rewritten with owner-only permissions.
+    config = get_config(warn=False)
 
     # Normalize key names
     if key == "api-key":

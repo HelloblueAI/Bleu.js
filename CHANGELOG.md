@@ -78,6 +78,9 @@
 
 ## Unreleased
 
+### Security
+- **CLI config permissions:** `bleu config set` writes `~/.bleujs/config.json` atomically with owner-only mode `0600` and creates `~/.bleujs` as `0700`. Saving also tightens an existing group- or world-readable config file and directory. Reading an API key from a group- or world-readable config file warns once and does not print the key. The save command does not emit that warning, because it tightens the file.
+
 ### Performance
 - **`process_optimizer`:** Pre-compute duration mean in bottleneck detection (O(n) vs O(n²)); cache critical path and analysis results; replace exponential `all_simple_paths` with topological parallel groups; RL early stopping; direct tensor state encoding; CPU-aware `ThreadPoolExecutor` and `differential_evolution` workers.
 

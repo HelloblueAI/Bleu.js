@@ -51,7 +51,8 @@ bleu config set api-key bleujs_sk_your_key_here   # or: bleujs config set api-ke
 ```
 
 This saves the key in **`~/.bleujs/config.json`** so CLI commands do not need the
-environment variable each time. The Python `BleuAPIClient()` constructor reads
+environment variable each time. The file is owner-only (mode `0600`) and
+`~/.bleujs` is mode `0700`. The Python `BleuAPIClient()` constructor reads
 `BLEUJS_API_KEY` or an explicit `api_key=...`; it does not read the CLI config
 file directly.
 
