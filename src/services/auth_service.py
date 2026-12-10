@@ -91,6 +91,46 @@ def add_trial_subscription(
     return subscription
 
 
+_GITHUB_USER_URL = "https://api.github.com/user"
+_GITHUB_EMAILS_URL = "https://api.github.com/user/emails"
+_GITHUB_NOREPLY_DOMAIN = "users.noreply.github.com"
+
+
+def github_noreply_email(user_id: object, login: object) -> str:
+    """GitHub's private noreply address, ``{id}+{login}@users.noreply.github.com``."""
+    if user_id is None or not isinstance(login, str) or not login.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="GitHub account did not include an email address",
+        )
+    return f"{user_id}+{login.strip()}@{_GITHUB_NOREPLY_DOMAIN}"
+
+
+def select_verified_github_email(addresses: object) -> str | None:
+    """Return the primary verified address, otherwise the first verified one.
+
+    Unverified addresses are ignored. ``GET /user`` leaves ``email`` null when
+    the user keeps it private; ``GET /user/emails`` is what still lists the
+    verified addresses.
+    """
+    if not isinstance(addresses, list):
+        return None
+    verified: list[tuple[bool, str]] = []
+    for entry in addresses:
+        if not isinstance(entry, dict) or entry.get("verified") is not True:
+            continue
+        raw = entry.get("email")
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        verified.append((entry.get("primary") is True, raw.strip()))
+    for is_primary, address in verified:
+        if is_primary:
+            return address
+    if not verified:
+        return None
+    return verified[0][1]
+
+
 # Security configuration from settings
 SECRET_KEY = settings.JWT_SECRET_KEY
 ALGORITHM = settings.JWT_ALGORITHM
@@ -252,7 +292,10 @@ class AuthService(BaseService):
         else:
             raise HTTPException(status_code=400, detail="Unsupported provider")
 
-        # Returning user: sign-in. Do not open a second trial subscription.
+        # Returning user: sign-in by the resolved email. Do not open a second
+        # trial subscription. User has no provider-id column (github_username
+        # is an editable profile handle), so private GitHub addresses are
+        # resolved in get_github_user and matched here by that email.
         db_user = db.query(User).filter(User.email == user_data["email"]).first()
         if db_user:
             return UserResponse.model_validate(db_user.to_response_dict())
@@ -276,18 +319,56 @@ class AuthService(BaseService):
 
         return UserResponse.model_validate(db_user.to_response_dict())
 
-    async def get_github_user(self, token: str) -> dict:
-        async with httpx.AsyncClient() as client:
-            response = await client.get(
-                "https://api.github.com/user",
-                headers={"Authorization": f"Bearer {token}"},
+    async def _lookup_github_verified_email(
+        self, client: httpx.AsyncClient, headers: dict[str, str]
+    ) -> str | None:
+        """Verified address from ``GET /user/emails``, or None when unavailable.
+
+        A missing ``user:email`` scope, an empty list, or a failed request all
+        mean there is no verified address to use. Callers then use the noreply
+        address. Unverified addresses are never returned.
+        """
+        try:
+            response = await client.get(_GITHUB_EMAILS_URL, headers=headers)
+        except httpx.HTTPError:
+            logger.info(
+                "GitHub email lookup failed; falling back to the noreply address"
             )
+            return None
+        if response.status_code != 200:
+            logger.info(
+                "GitHub email lookup returned %s; falling back to the noreply address",
+                response.status_code,
+            )
+            return None
+        try:
+            payload = response.json()
+        except ValueError:
+            logger.info(
+                "GitHub email lookup returned invalid JSON; using the noreply address"
+            )
+            return None
+        return select_verified_github_email(payload)
+
+    async def get_github_user(self, token: str) -> dict:
+        headers = {"Authorization": f"Bearer {token}"}
+        async with httpx.AsyncClient() as client:
+            response = await client.get(_GITHUB_USER_URL, headers=headers)
             if response.status_code != 200:
                 raise HTTPException(status_code=400, detail="Invalid GitHub token")
 
             user_data = response.json()
+            email = user_data.get("email")
+            if isinstance(email, str) and email.strip():
+                email = email.strip()
+            else:
+                # Profile email is null when the user keeps it private.
+                verified = await self._lookup_github_verified_email(client, headers)
+                email = verified or github_noreply_email(
+                    user_data.get("id"), user_data.get("login")
+                )
             return {
-                "email": user_data["email"],
+                "email": email,
                 "name": user_data["name"] or user_data["login"],
             }
 
