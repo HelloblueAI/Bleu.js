@@ -206,7 +206,7 @@ class BleuJSCICDDemo:
 
         security_tests = [
             "vulnerability_scan",
-            "quantum_resistance_test",
+            "fernet_encryption_test",
             "encryption_strength_test",
             "data_integrity_test",
         ]

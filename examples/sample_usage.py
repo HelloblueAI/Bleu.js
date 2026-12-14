@@ -30,7 +30,7 @@ try:
     from bleujs.ml import HybridTrainer, QuantumVisionModel
     from bleujs.monitoring import PerformanceTracker
     from bleujs.quantum import QuantumAttention, QuantumFeatureExtractor
-    from bleujs.security import QuantumSecurityManager
+    from bleujs.security import QuantumSecurityManager, generate_fernet_key
 except ImportError:
     print("⚠️  Bleu.js not installed. Installing dependencies...")
     os.system("pip install -r requirements.txt")
@@ -38,7 +38,7 @@ except ImportError:
     from bleujs.ml import HybridTrainer, QuantumVisionModel
     from bleujs.monitoring import PerformanceTracker
     from bleujs.quantum import QuantumAttention, QuantumFeatureExtractor
-    from bleujs.security import QuantumSecurityManager
+    from bleujs.security import QuantumSecurityManager, generate_fernet_key
 
 # Configure logging
 logging.basicConfig(
@@ -122,9 +122,11 @@ class BleuJSExample:
             model_type="resnet", quantum_enhanced=True
         )
 
-        # Initialize security
+        # Initialize security (Fernet; not post-quantum cryptography)
         self.security_manager = QuantumSecurityManager(
-            encryption_level="military", quantum_resistant=True
+            encryption_level="standard",
+            quantum_resistant=False,
+            encryption_key=generate_fernet_key(),
         )
 
         logger.info("✅ All components initialized successfully")
@@ -261,19 +263,17 @@ class BleuJSExample:
         return {"vision_results": vision_results, "analysis": analysis}
 
     async def demonstrate_security(self, data: Dict[str, Any]):
-        """Demonstrate quantum security features."""
-        logger.info("🔒 Demonstrating quantum security...")
+        """Demonstrate Fernet encrypt/decrypt and integrity checks."""
+        logger.info("🔒 Demonstrating bleujs.security (Fernet; not post-quantum)...")
 
         # Encrypt sensitive data
         logger.info("🔐 Encrypting data with Fernet (bleujs.security)...")
-        encrypted_data = await self.security_manager.encrypt(
-            data=data, quantum_resistant=True
-        )
+        encrypted_data = await self.security_manager.encrypt(data=data)
 
-        # Generate secure hashes
-        logger.info("🔑 Generating quantum-secure hashes...")
+        # Generate content hashes (SHA-256 / SHA-512)
+        logger.info("🔑 Generating content hashes...")
         secure_hashes = await self.security_manager.generate_hashes(
-            data=data, algorithm="quantum_sha256"
+            data=data, algorithm="sha256"
         )
 
         # Verify integrity
@@ -370,24 +370,24 @@ class BleuJSExample:
             "demo_summary": {
                 "total_components": len(results),
                 "quantum_enhanced": True,
-                "security_level": "military_grade",
+                "security": "Fernet authenticated encryption (bleujs.security)",
                 "performance_optimized": True,
             },
             "performance_metrics": {
-                "processing_speed": "10x faster than traditional AI",
-                "accuracy": "93.6% with quantum enhancement",
-                "security": "Military-grade with quantum resistance",
-                "scalability": "Infinite with intelligent clustering",
+                "processing_speed": "demo only — see docs/PERFORMANCE.md for caveats",
+                "accuracy": "demo only — not a product benchmark",
+                "security": "Fernet (cryptography); not post-quantum cryptography",
+                "scalability": "depends on deployment; not infinite",
             },
             "quantum_advantage": {
-                "feature_extraction": "Enhanced with quantum entanglement",
-                "attention_mechanism": "Quantum-enhanced attention",
-                "security": "Fernet encryption (bleujs.security)",
-                "processing": "Quantum-accelerated computation",
+                "feature_extraction": "Optional Qiskit/PennyLane when [quantum] installed",
+                "attention_mechanism": "Classical simulation unless quantum libs present",
+                "security": "Fernet encryption (bleujs.security); not PQ crypto",
+                "processing": "Local optional quantum extras; cloud API is classical HTTP",
             },
             "recommendations": [
-                "Use quantum features for enhanced accuracy",
-                "Enable quantum security for sensitive data",
+                "Install bleu-js[quantum] only when you need local Qiskit/PennyLane",
+                "Use bleujs.security Fernet helpers for local encrypt/decrypt demos",
                 "Monitor performance with real-time tracking",
                 "Scale horizontally for large datasets",
             ],

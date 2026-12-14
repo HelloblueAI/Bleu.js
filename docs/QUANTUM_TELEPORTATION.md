@@ -38,13 +38,14 @@ The circuit uses **dynamic circuits** (measurement-conditioned gates) and is com
 ## Installation
 
 ```bash
-# Simulator (local)
+# Simulator (local Aer)
 pip install 'bleu-js[quantum]'
 
-# IBM Quantum hardware (optional)
-pip install 'bleu-js[ibm]'
-# or
-pip install qiskit-ibm-runtime
+# IBM Quantum hardware (needs circuits + runtime)
+pip install 'bleu-js[quantum,ibm]'
+# Credentials: set QISKIT_IBM_TOKEN (or IBM_QUANTUM_API_TOKEN);
+# optional QISKIT_IBM_INSTANCE / IBM_QUANTUM_INSTANCE_CRN.
+# Get a token at https://quantum.ibm.com — without a token, use the simulator.
 ```
 
 ## Python API

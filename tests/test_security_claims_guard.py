@@ -1,5 +1,8 @@
 """
 Fail if overclaimed security language returns to shipped SDK paths or public docs.
+
+Accurate disclaimers (e.g. "Bleu.js does NOT provide post-quantum cryptography")
+must be listed in ``tests/security_claims_allowlist.txt``.
 """
 
 from __future__ import annotations
@@ -11,12 +14,21 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-FORBIDDEN = re.compile(r"quantum-resistant|post-quantum|quantum-safe", re.IGNORECASE)
+# Unsupported marketing / capability claims. Disclaimers that use these words
+# must be explicitly allowlisted by path or path:line.
+FORBIDDEN = re.compile(
+    r"quantum-resistant|post-quantum|quantum-safe|quantum-proof|\bPQC\b",
+    re.IGNORECASE,
+)
 
 SCAN_PATHS = [
     REPO_ROOT / "src" / "bleujs",
     REPO_ROOT / "docs",
     REPO_ROOT / "examples",
+    REPO_ROOT / "README.md",
+    REPO_ROOT / "SECURITY.md",
+    REPO_ROOT / "pyproject.toml",
+    REPO_ROOT / "CHANGELOG.md",
 ]
 
 SKIP_PARTS = {
@@ -42,6 +54,9 @@ def _is_allowlisted(rel_posix: str, line_no: int) -> bool:
 
 def _iter_scanned_files():
     for root in SCAN_PATHS:
+        if root.is_file():
+            yield root
+            continue
         if not root.exists():
             continue
         for path in root.rglob("*"):
@@ -50,12 +65,16 @@ def _iter_scanned_files():
             rel = path.relative_to(REPO_ROOT).as_posix()
             if any(part in rel for part in SKIP_PARTS):
                 continue
-            if path.suffix not in {".py", ".md"}:
+            if path.suffix not in {".py", ".md", ".toml", ".txt"}:
                 continue
             yield path
 
 
-@pytest.mark.parametrize("path", list(_iter_scanned_files()), ids=lambda p: p.name)
+@pytest.mark.parametrize(
+    "path",
+    list(_iter_scanned_files()),
+    ids=lambda p: p.relative_to(REPO_ROOT).as_posix(),
+)
 def test_no_overclaimed_quantum_security_language(path: Path):
     rel = path.relative_to(REPO_ROOT).as_posix()
     violations: list[str] = []
@@ -66,3 +85,11 @@ def test_no_overclaimed_quantum_security_language(path: Path):
     assert not violations, "Overclaimed security language found:\n" + "\n".join(
         violations
     )
+
+
+def test_allowlist_documents_no_pqc_disclaimer():
+    """Ensure at least one explicit no-PQC disclaimer remains in shipped security."""
+    security = (REPO_ROOT / "src" / "bleujs" / "security.py").read_text(
+        encoding="utf-8"
+    )
+    assert "does NOT provide post-quantum cryptography" in security

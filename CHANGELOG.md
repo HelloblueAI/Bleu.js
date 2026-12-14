@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Security
+- Clarified that Bleu.js does **not** provide post-quantum cryptography; Fernet helpers and optional multi-round SHA-512 are classical only.
+- Expanded the security-claims guard (`quantum-proof`, `PQC`, README/SECURITY/pyproject/CHANGELOG) with an allowlist for accurate disclaimers.
+- Removed unused experimental `src/ml/versioning/quantum_model_version.py` (hardcoded KDF seed; not imported).
+- Corrected examples/docs that implied military-grade or quantum-safe encryption; IBM Quantum install docs require `[quantum,ibm]` plus credentials.
+
 ## [v1.5.181] - 2026-12-10
 
 ### Fixed

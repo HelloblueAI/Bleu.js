@@ -241,13 +241,14 @@ report = await tracker.generate_report()
 
 ```python
 # Built-in Fernet encryption (requires: pip install cryptography)
+# Bleu.js does NOT provide post-quantum cryptography.
 import os
 from bleujs.security import QuantumSecurityManager, generate_fernet_key
 
 # Generate once: print(generate_fernet_key()) and store in BLEUJS_FERNET_KEY
 security = QuantumSecurityManager(
-    encryption_level='military',
-    quantum_resistant=True,
+    encryption_level='standard',
+    quantum_resistant=False,  # optional multi-round SHA-512 only; not NIST PQC
     encryption_key=os.environ['BLEUJS_FERNET_KEY'],
 )
 

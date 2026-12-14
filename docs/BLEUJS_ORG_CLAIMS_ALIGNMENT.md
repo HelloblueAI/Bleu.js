@@ -47,7 +47,8 @@ Machine-readable: [docs/api/openapi.yaml](api/openapi.yaml).
 ## What NOT to overclaim
 
 - **Quantum:** Local quantum features need optional deps (Qiskit/PennyLane). Default install = API + CLI; quantum is optional.
-- **SDK crypto** uses Fernet (`cryptography`) for encrypt/decrypt; optional multi-round SHA-512 for extra hashing only. Do not imply NIST PQC (Kyber/Dilithium) unless implemented.
+- **SDK crypto** uses Fernet (`cryptography`) for encrypt/decrypt; optional multi-round SHA-512 for extra hashing only. Bleu.js does NOT provide post-quantum cryptography. Do not imply NIST PQC (Kyber/Dilithium), quantum-safe, quantum-resistant, or quantum-proof encryption.
+- **IBM Quantum / Qiskit** are quantum *computing* tools (simulator or hardware jobs), not post-quantum security.
 - **QuantumAttention** in code = classical simulation for compatibility; don’t imply it runs real quantum circuits.
 
 ---

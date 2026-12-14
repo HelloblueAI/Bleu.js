@@ -5,8 +5,11 @@ Symmetric encryption uses Fernet (authenticated encryption from the
 ``cryptography`` package). Integrity checks compare content hashes and
 authenticated ciphertext; tampering fails verification or decrypt.
 
-Multi-round SHA-512 hashing (``quantum_resistant=True``) is optional hardening
-only — not NIST PQC (e.g. Kyber/Dilithium).
+Bleu.js does NOT provide post-quantum cryptography. There is no NIST PQC
+(e.g. Kyber/Dilithium) here. Multi-round SHA-512 hashing when
+``quantum_resistant=True`` is optional classical hardening only; the parameter
+name is retained for API compatibility and must not be read as a PQ claim.
+IBM Quantum / Qiskit extras are quantum *computing* tools, not PQ crypto.
 """
 
 from __future__ import annotations
@@ -184,9 +187,12 @@ class QuantumSecurityManager:
     ``encryption_key`` as the string from ``generate_fernet_key()`` or
     ``Fernet.generate_key().decode()``; passphrases are rejected. Without
     ``cryptography``, encrypt and decrypt raise ``CryptographyRequiredError``.
+    ``encryption_level`` (including ``\"military\"``) does not change the
+    cipher — both levels use Fernet.
 
     **Multi-round SHA-512:** Optional extra hashing rounds when
-    ``quantum_resistant=True`` (hardening only; not NIST PQC).
+    ``quantum_resistant=True`` (classical hardening only). Bleu.js does NOT
+    provide post-quantum cryptography; this flag is not NIST PQC.
 
     Sync wrappers: ``encrypt_sync``, ``decrypt_sync``, ``generate_hashes_sync``,
     ``verify_integrity_sync``.
