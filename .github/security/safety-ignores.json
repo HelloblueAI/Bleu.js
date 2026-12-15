@@ -7,6 +7,38 @@
       "assessed": "2026-12-07 — Ray is an optional Poetry extra (`server`, `all`, `ci`); not in the default PyPI wheel (`bleujs` only) or production server requirements/Docker image. Product API (`src.main`) does not import Ray. ML research code calls `ray.init(ignore_reinit_error=True)` only (no `ray start`, Serve, or dashboard host overrides). Repo has no deploy config binding Ray ports 8265/6379/10001.",
       "review_by": "2027-03-07",
       "reason": "Vendor-disputed ShadowRay job-submission advisory (Safety 65189). Scoped to this CVE on package ray only. Re-verify exposure and Ray/PyPI fixes before review_by; gate fails after review_by if still present."
+    },
+    {
+      "vulnerability_id": "PYSEC-2026-4403",
+      "package": "orjson",
+      "cve": "CVE-2026-111182",
+      "assessed": "2026-12-14 — orjson is a transitive dependency of samplomatic via optional `qiskit-ibm-runtime` (Poetry extras `ibm`/`ci`/`all`). Not in the default PyPI wheel (`bleujs` only) or production server Docker image. No patched orjson release on PyPI yet (latest still 3.13.0; advisories list last_affected 3.13.0). Product API does not import orjson.",
+      "review_by": "2027-03-14",
+      "reason": "Unpatched Trail of Bits advisory (hash-collision key substitution in orjson.loads). Scoped to PYSEC-2026-4403 / GHSA-8w9h-qcf8-jg86 on package orjson only. Re-verify for a fixed orjson release before review_by; gate fails after review_by if still present."
+    },
+    {
+      "vulnerability_id": "PYSEC-2026-4404",
+      "package": "orjson",
+      "cve": "CVE-2026-111186",
+      "assessed": "2026-12-14 — Same orjson transit path as PYSEC-2026-4403 (samplomatic ← qiskit-ibm-runtime, optional CI/ibm extras only). No patched release on PyPI.",
+      "review_by": "2027-03-14",
+      "reason": "Unpatched Trail of Bits advisory (heap buffer overflow in orjson.dumps compact list/tuple serialization). Scoped to PYSEC-2026-4404 / GHSA-gxwc-9pfr-x84p on package orjson only. Re-verify for a fixed orjson release before review_by."
+    },
+    {
+      "vulnerability_id": "PYSEC-2026-4405",
+      "package": "orjson",
+      "cve": "CVE-2026-111189",
+      "assessed": "2026-12-14 — Same orjson transit path as PYSEC-2026-4403 (samplomatic ← qiskit-ibm-runtime, optional CI/ibm extras only). No patched release on PyPI.",
+      "review_by": "2027-03-14",
+      "reason": "Unpatched Trail of Bits advisory (use-after-free read of released memoryview in orjson.loads). Scoped to PYSEC-2026-4405 / GHSA-xx49-6mph-j9xm on package orjson only. Re-verify for a fixed orjson release before review_by."
+    },
+    {
+      "vulnerability_id": "PYSEC-2026-4406",
+      "package": "orjson",
+      "cve": "CVE-2026-120506",
+      "assessed": "2026-12-14 — Same orjson transit path as PYSEC-2026-4403 (samplomatic ← qiskit-ibm-runtime, optional CI/ibm extras only). No patched release on PyPI.",
+      "review_by": "2027-03-14",
+      "reason": "Unpatched Trail of Bits advisory (heap overflow writing closing brackets for nested arrays in orjson.dumps). Scoped to PYSEC-2026-4406 / GHSA-x24x-6cph-g679 on package orjson only. Re-verify for a fixed orjson release before review_by."
     }
   ]
 }

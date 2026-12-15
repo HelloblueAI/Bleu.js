@@ -270,7 +270,44 @@ jobs:
           if [ "$COUNT" -gt 0 ]; then
             echo "pip-audit reported $COUNT vulnerability(ies) (exit $AUDIT_EXIT); report saved to pip-audit-report.json"
           fi
+
+          # Apply the same reviewed-ignore file as Safety. Match vulnerability_id against
+          # pip-audit vuln id or any alias (GHSA/CVE/PYSEC). Expired review_by stops suppressing.
+          IGNORE_FILE=".github/security/safety-ignores.json"
+          if [ ! -f "$IGNORE_FILE" ]; then
+            echo '{"ignores":[]}' > /tmp/safety-ignores.json
+            IGNORE_FILE=/tmp/safety-ignores.json
+          fi
+          TODAY=$(date -u +%Y-%m-%d)
+          ACTIONABLE=$(jq -s --arg today "$TODAY" '
+            (
+              if (.[0].vulnerabilities? | type) == "array" then
+                [.[0].vulnerabilities[] | {id, aliases: (.aliases // [])}]
+              elif (.[0].dependencies? | type) == "array" then
+                [.[0].dependencies[]?.vulns[]? | {id, aliases: (.aliases // [])}]
+              else
+                []
+              end
+            ) as $vulns |
+            (.[1].ignores // [])
+              | map(select(
+                  (.review_by // "9999-12-31") >= $today
+                  and (.vulnerability_id | type) == "string"
+                ))
+              | map(.vulnerability_id) as $ignored |
+            [
+              $vulns[]
+              | select(
+                  ([.id] + (.aliases // []) | map(. as $k | ($ignored | index($k)) | not) | all)
+                )
+            ] | length
+          ' pip-audit-report.json "$IGNORE_FILE")
+
           echo "pip_audit_count=$COUNT" >> $GITHUB_OUTPUT
+          echo "pip_audit_actionable=$ACTIONABLE" >> $GITHUB_OUTPUT
+          if [ "$ACTIONABLE" != "$COUNT" ]; then
+            echo "pip-audit actionable after ignores: $ACTIONABLE / $COUNT"
+          fi
 
       - name: Set security check output
         id: security-check
@@ -279,12 +316,13 @@ jobs:
           SAFETY_TOTAL="${{ steps.vuln-check.outputs.count || '0' }}"
           SAFETY_ACTIONABLE="${{ steps.vuln-check.outputs.actionable || '0' }}"
           PIP_AUDIT_COUNT="${{ steps.pip-audit.outputs.pip_audit_count || '0' }}"
+          PIP_AUDIT_ACTIONABLE="${{ steps.pip-audit.outputs.pip_audit_actionable || steps.pip-audit.outputs.pip_audit_count || '0' }}"
           echo "status=passed" >> $GITHUB_OUTPUT
-          echo "vulnerabilities=Safety:${SAFETY_TOTAL} (actionable:${SAFETY_ACTIONABLE}) | pip-audit:${PIP_AUDIT_COUNT}" >> $GITHUB_OUTPUT
-          # Policy: fail on any pip-audit vulnerability or Safety finding not listed in .github/security/safety-ignores.json
-          if [ "$SAFETY_ACTIONABLE" != "0" ] || [ "$PIP_AUDIT_COUNT" != "0" ]; then
+          echo "vulnerabilities=Safety:${SAFETY_TOTAL} (actionable:${SAFETY_ACTIONABLE}) | pip-audit:${PIP_AUDIT_COUNT} (actionable:${PIP_AUDIT_ACTIONABLE})" >> $GITHUB_OUTPUT
+          # Policy: fail on Safety/pip-audit findings not listed (or past review_by) in .github/security/safety-ignores.json
+          if [ "$SAFETY_ACTIONABLE" != "0" ] || [ "$PIP_AUDIT_ACTIONABLE" != "0" ]; then
             echo "status=failed" >> $GITHUB_OUTPUT
-            echo "::error::Security gate: ${SAFETY_ACTIONABLE} actionable Safety finding(s), ${PIP_AUDIT_COUNT} pip-audit vulnerability(ies). Fix deps, bump, or add a reviewed ignore in .github/security/safety-ignores.json."
+            echo "::error::Security gate: ${SAFETY_ACTIONABLE} actionable Safety finding(s), ${PIP_AUDIT_ACTIONABLE} actionable pip-audit vulnerability(ies). Fix deps, bump, or add a reviewed ignore in .github/security/safety-ignores.json."
             exit 1
           fi
 
