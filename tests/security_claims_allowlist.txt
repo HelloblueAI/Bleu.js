@@ -1,2 +1,22 @@
-# One path per line (docs/foo.md) or path:line to allow a single occurrence.
-# Keep empty unless a documented exception is required.
+# Accurate disclaimers that mention forbidden PQ terms while denying the capability.
+# Format: path or path:line (1-based). Prefer path:line so new claims elsewhere fail.
+#
+# Keep this list small. Prefer wording that avoids the forbidden terms when possible.
+
+src/bleujs/security.py:8
+src/bleujs/security.py:195
+src/bleujs/security.py:360
+docs/MIGRATION_GUIDE.md:244
+docs/MIGRATION_GUIDE.md:251
+docs/PERFORMANCE.md:34
+docs/BLEUJS_ORG_CLAIMS_ALIGNMENT.md:50
+docs/BLEUJS_ORG_CLAIMS_ALIGNMENT.md:51
+docs/API_REFERENCE.md:350
+docs/API_REFERENCE.md:367
+examples/sample_usage.py:125
+examples/sample_usage.py:267
+examples/sample_usage.py:379
+SECURITY.md:28
+CHANGELOG.md:6
+CHANGELOG.md:7
+CHANGELOG.md:9

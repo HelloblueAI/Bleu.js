@@ -127,26 +127,16 @@ class BenchmarkSuite:
         }
 
     async def benchmark_quantum_advantages(self) -> Dict[str, float]:
-        """Benchmark quantum computing advantages."""
-        # Test quantum optimization
-        optimization_results = await self.benchmark_quantum_optimization()
+        """Benchmark quantum computing advantages.
 
-        # Test quantum feature extraction
-        feature_results = await self.benchmark_quantum_feature_extraction()
-
-        # Test quantum security
-        security_results = await self.benchmark_quantum_security()
-
+        Stubbed: former helper methods and experimental quantum_security crypto
+        are gone. ``bleujs.security`` is classical Fernet, not a PQ benchmark.
+        """
         return {
-            "optimization_improvement": optimization_results["improvement"],
-            "feature_extraction_improvement": feature_results["improvement"],
-            "security_improvement": security_results["improvement"],
-            "overall_quantum_advantage": (
-                optimization_results["improvement"]
-                + feature_results["improvement"]
-                + security_results["improvement"]
-            )
-            / 3,
+            "optimization_improvement": 0.0,
+            "feature_extraction_improvement": 0.0,
+            "security_improvement": 0.0,
+            "overall_quantum_advantage": 0.0,
         }
 
     async def benchmark_system_performance(self) -> Dict[str, float]:

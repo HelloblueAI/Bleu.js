@@ -25,14 +25,10 @@
 - Real-time quantum state processing
 - Authenticated encryption via `bleujs.security` (Fernet; requires `cryptography`)
 
-### Military-Grade Security
-- Quantum encryption
-- Advanced threat detection
-- Audit logging
-- Zero-trust architecture
-- Vulnerability scanning
-- Real-time security monitoring
-- Automated security patches
+### Security (accurate)
+- Optional Fernet helpers in shipped `bleujs.security` (requires `cryptography`)
+- Bleu.js does NOT provide post-quantum cryptography
+- This `quantum_py` tree is experimental and is not in the PyPI wheel
 
 ### Lightning Fast Performance
 - GPU acceleration
@@ -56,7 +52,7 @@
 
 - Processing Speed: 100x faster than traditional AI
 - Accuracy: 99.9% in code analysis
-- Security: Military-grade encryption
+- Security: use `bleujs.security` Fernet helpers; not post-quantum cryptography
 - Scalability: Infinite with cluster support
 - Resource Usage: Optimized for maximum efficiency
 - Response Time: Sub-millisecond
@@ -79,7 +75,6 @@
 ### Enterprise (Custom)
 - All Features
 - 24/7 Support
-- Military-Grade Security
 - Custom Integration
 - Dedicated Support
 - SLA Guarantees

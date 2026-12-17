@@ -23,6 +23,10 @@ This repository is the open-source SDK, CLI, API contract, and optional self-hos
 
 If you run the optional self-hosted app, set its secrets through the environment, use HTTPS, and restrict CORS to the origins you intend to allow.
 
+## Cryptography claims
+
+Bleu.js does **not** provide post-quantum cryptography (no NIST PQC such as Kyber/Dilithium). Optional `bleujs.security` helpers use Fernet (AES-128-CBC + HMAC via the `cryptography` package) for local encrypt/decrypt demos. IBM Quantum / Qiskit extras are quantum *computing* integrations; they are not quantum-safe encryption.
+
 ## Maintainers
 
 Dependency scanning, Dependabot cleanup, and release security checks are maintainer work. The runbook is [Security tab hygiene](docs/SECURITY_TAB_HYGIENE.md).

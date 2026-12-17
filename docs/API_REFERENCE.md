@@ -347,6 +347,8 @@ get_metrics() -> Dict[str, Any]
 ### `QuantumSecurityManager`
 
 Fernet-based encryption and integrity helpers (requires `pip install cryptography`).
+Bleu.js does NOT provide post-quantum cryptography; this class is classical Fernet AEAD
+plus optional multi-round SHA-512 hashing. IBM Quantum extras are unrelated.
 
 #### Constructor
 
@@ -361,8 +363,8 @@ QuantumSecurityManager(
 
 **Parameters:**
 
-- `encryption_level` (str): `'standard'` or `'military'` (both use Fernet when `cryptography` is installed)
-- `quantum_resistant` (bool): Enable optional multi-round SHA-512 hashes (hardening only)
+- `encryption_level` (str): `'standard'` or `'military'` (label only; both use Fernet when `cryptography` is installed)
+- `quantum_resistant` (bool): Enable optional multi-round SHA-512 hashes (classical hardening only; not NIST PQC). Name kept for API compatibility.
 - `encryption_key` (str, optional): Valid Fernet key from `Fernet.generate_key().decode()` or `bleujs.security.generate_fernet_key()` (auto-generated per instance if omitted). Passphrases are rejected.
 
 **Example:**

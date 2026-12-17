@@ -278,6 +278,34 @@ class TestCryptographyRequired:
         with pytest.raises(CryptographyRequiredError):
             mgr.encrypt_sync("x")
 
+    def test_decrypt_without_cryptography_raises(self, monkeypatch, fernet_key):
+        if not SECURITY_AVAILABLE:
+            pytest.skip("bleujs.security not available")
+        mgr = QuantumSecurityManager(encryption_key=fernet_key)
+        enc = mgr.encrypt_sync("x")
+        monkeypatch.setattr(mgr, "cryptography_available", False)
+        monkeypatch.setattr(mgr, "_fernet_key", None)
+        with pytest.raises(CryptographyRequiredError):
+            mgr.decrypt_sync(enc)
+
+
+class TestVerifyIntegrityNeverUncheckedTrue:
+    def test_empty_hashes_and_unencrypted_payload_not_valid(self, manager):
+        result = manager.verify_integrity_sync(
+            "data", {"encrypted": False, "data": ""}, {}
+        )
+        assert result["valid"] is False
+
+    def test_wrong_key_ciphertext_not_valid(self, fernet_key):
+        a = QuantumSecurityManager(encryption_key=fernet_key)
+        b = QuantumSecurityManager(encryption_key=generate_fernet_key())
+        original = {"secret": True}
+        enc = a.encrypt_sync(original)
+        hashes = a.generate_hashes_sync(original)
+        result = b.verify_integrity_sync(original, enc, hashes)
+        assert result["valid"] is False
+        assert result["ciphertext_match"] is False
+
 
 class TestGenerateHashesSync:
     def test_generate_hashes_sync_returns_dict(self, manager):

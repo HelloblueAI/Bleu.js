@@ -17,18 +17,21 @@ These figures were published earlier as product claims. This repository does not
 - Memory Usage: 50% more efficient with smart allocation
 - Training Speed: 5x faster than industry standard with distributed computing
 
-## Global impact
+## Global impact (historical marketing copy)
+
+These bullets were previously published marketing figures. They are **not** current
+product claims for `bleu-js` or `https://api.bleujs.org`.
 
 - 3K+ Active Developers with growing community
 - 100,000+ Projects Analyzed with continuous learning
 - 100x Faster Processing with quantum acceleration
-- 0 Security Breaches with military-grade protection
+- 0 Security Breaches (historical marketing; not a verified guarantee)
 - 15+ Countries Served with global infrastructure
 
-## Enterprise features
+## Enterprise features (historical marketing copy)
 
 - All Core Features with priority access
-- Military-Grade Security with custom protocols
+- Security helpers: Fernet via `bleujs.security` when `cryptography` is installed (not post-quantum cryptography)
 - Custom Integration with dedicated engineers
 - Dedicated Support Team with direct access
 - SLA Guarantees with financial backing
