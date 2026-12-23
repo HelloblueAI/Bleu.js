@@ -97,7 +97,7 @@ setup(
         # Deep learning features
         "deep": [
             "torch>=2.0.0",
-            "tensorflow>=2.10.0,<2.22",
+            "tensorflow>=2.10.0,<2.23",
         ],
         # Full installation (all features)
         "all": [
@@ -110,7 +110,7 @@ setup(
             "xgboost>=3.0.2",
             "pandas>=2.0.0",
             "torch>=2.0.0",
-            "tensorflow>=2.10.0,<2.22",
+            "tensorflow>=2.10.0,<2.23",
         ],
         # Development tools
         "dev": [
