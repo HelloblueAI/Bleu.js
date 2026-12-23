@@ -39,6 +39,14 @@
       "assessed": "2026-12-14 — Same orjson transit path as PYSEC-2026-4403 (samplomatic ← qiskit-ibm-runtime, optional CI/ibm extras only). No patched release on PyPI.",
       "review_by": "2027-03-14",
       "reason": "Unpatched Trail of Bits advisory (heap overflow writing closing brackets for nested arrays in orjson.dumps). Scoped to PYSEC-2026-4406 / GHSA-x24x-6cph-g679 on package orjson only. Re-verify for a fixed orjson release before review_by."
+    },
+    {
+      "vulnerability_id": "CVE-2026-137940",
+      "package": "pillow",
+      "cve": "CVE-2026-137940",
+      "assessed": "2026-12-23 — Pillow is an optional Poetry extra (`vision`/`ml`/`ci`/`all`); used only for Image/ImageDraw/ImageFont in demo/example scripts. Repo has no PIL.ImageMath / ImageMath usage and does not pass untrusted input to ImageMath. No patched Pillow release on PyPI yet (latest still 13.0.0; advisory lists last_affected 13.0.0, fix_versions empty).",
+      "review_by": "2027-03-22",
+      "reason": "Unpatched ImageMath INT32_MIN/-1 divide-or-modulo overflow (CVE-2026-137940 / GHSA-rr9w-vmjp-9cg9). Scoped to this CVE on package pillow only. Re-verify for a fixed Pillow release before review_by; gate fails after review_by if still present."
     }
   ]
 }
